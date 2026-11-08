@@ -37,16 +37,15 @@ plt.rcParams.update({'font.size': 10, 'axes.edgecolor': MUTED, 'axes.labelcolor'
                      'xtick.color': MUTED, 'ytick.color': MUTED})
 
 
-def cart_body(ax, x=0.0, y=0.0, yaw=0.0, label=True):
-    """Cart outline in base_link terms: body 0.70 x 0.50 m centred 0.25 m behind
-    the front axle (base_link), drawn from the front axle at (x, y)."""
-    c, s = math.cos(yaw), math.sin(yaw)
-    pts = [(-0.60, -0.25), (0.10, -0.25), (0.10, 0.25), (-0.60, 0.25)]
-    xy = [(x + c * px - s * py, y + s * px + c * py) for px, py in pts]
-    ax.add_patch(plt.Polygon(xy, closed=True, fc='#fbe3d6', ec=CART, lw=1.5, zorder=2))
-    ax.plot(x, y, 'o', color=CART, ms=5, zorder=3)
+def cart_body(ax, label=True):
+    """Cart outline in base_link (the cart centre): body 0.70 x 0.50 m, drive
+    axle (and LiDAR) 0.25 m ahead of the centre."""
+    ax.add_patch(Rectangle((-0.35, -0.25), 0.70, 0.50, fc='#fbe3d6', ec=CART, lw=1.5,
+                           zorder=2))
+    ax.plot([fb.LIDAR_X_M] * 2, [-0.25, 0.25], color=CART, lw=1, ls=':', zorder=3)
+    ax.plot(0, 0, '+', color=CART, ms=10, mew=1.6, zorder=3)
     if label:
-        ax.annotate('cart (base_link = front axle)', (x, y), (x - 0.55, y - 0.55),
+        ax.annotate('cart centre = base_link (0, 0)', (0, 0), (-0.95, -0.6),
                     color=CART, fontsize=8.5, arrowprops=dict(arrowstyle='-', color=CART, lw=0.8))
 
 
@@ -63,10 +62,7 @@ def trilateration():
     p = np.array([2.0, 0.5])
     d = [float(np.linalg.norm(p - a)) for a in ANCHORS]
     fig, ax = plt.subplots(figsize=(8.2, 4.4))
-    cart_body(ax, 0.25, 0.0, label=False)        # base_link origin is the cart centre here
-    ax.plot(0, 0, '+', color=CART, ms=10, mew=1.5)
-    ax.annotate('cart centre (0, 0)', (0, 0), (-0.95, -0.75), color=CART, fontsize=8.5,
-                arrowprops=dict(arrowstyle='-', color=CART, lw=0.8))
+    cart_body(ax)
     for i, ((ax_, ay_), di) in enumerate(zip(ANCHORS, d)):
         ax.add_patch(Circle((ax_, ay_), di, fill=False, ec=MUTED, lw=0.9, ls='--'))
         ax.plot(ax_, ay_, 's', color=INK, ms=5, zorder=4)
@@ -232,6 +228,7 @@ def lidar_zones():
     lx = fb.LIDAR_X_M
     bumper = fb.SELF_HALF_X_M - 0.05
     note = dict(fontsize=8, color=INK)
+    SIDE_FROM, SIDE_LEN = fb.SIDE_X_RANGE_M[0], fb.SIDE_X_RANGE_M[1] - fb.SIDE_X_RANGE_M[0]
 
     ax = axes[0]
     ax.add_patch(Rectangle((bumper, -fb.CAUTION_HALF_Y_M), fb.CAUTION_AHEAD_M,
@@ -252,14 +249,14 @@ def lidar_zones():
         ax.annotate(lab, (lx + r, -fb.CORRIDOR_HALF_Y_M), (lx + r + 0.1, y), color=CART,
                     fontsize=8, arrowprops=dict(arrowstyle='-', color=CART, lw=0.8))
     cart_body(ax, label=False)
-    ax.add_patch(Rectangle((lx - fb.SELF_HALF_X_M, -fb.SELF_HALF_Y_M), 2 * fb.SELF_HALF_X_M,
+    ax.add_patch(Rectangle((-fb.SELF_HALF_X_M, -fb.SELF_HALF_Y_M), 2 * fb.SELF_HALF_X_M,
                            2 * fb.SELF_HALF_Y_M, fc='none', ec=MUTED, lw=0.9, ls=':'))
-    ax.annotate('hits on the cart\'s own body: ignored', (-0.15, fb.SELF_HALF_Y_M),
+    ax.annotate('hits on the cart\'s own body: ignored', (-0.3, fb.SELF_HALF_Y_M),
                 (-0.75, 0.75), color=MUTED, fontsize=8,
                 arrowprops=dict(arrowstyle='-', color=MUTED, lw=0.8))
-    ax.add_patch(Rectangle((-0.25, -fb.CART_HALF_Y_M - fb.SIDE_KEEP_M), 0.70, fb.SIDE_KEEP_M,
+    ax.add_patch(Rectangle((SIDE_FROM, -fb.CART_HALF_Y_M - fb.SIDE_KEEP_M), SIDE_LEN, fb.SIDE_KEEP_M,
                            fc='#f6c3ae', ec='none'))
-    ax.annotate('keep 0.12 m beside the front half', (0.0, -0.36), (-0.75, -0.8),
+    ax.annotate('keep 0.12 m beside the front half', (0.2, -0.36), (-0.75, -0.8),
                 color=CART, fontsize=8, arrowprops=dict(arrowstyle='-', color=CART, lw=0.8))
     ax.plot(lx, 0, '^', color=INK, ms=7)
     ux, uy = 2.75, 0.05
