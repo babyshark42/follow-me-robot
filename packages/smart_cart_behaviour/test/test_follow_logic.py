@@ -77,6 +77,13 @@ def test_trail_drops_crumbs_the_cart_has_passed():
         node._update_trail((3.5, 0.3))
         assert list(node._crumbs)[0] == (2.6, 0.3)
         assert node._crumbs[-1] == (3.5, 0.3)
+
+        # Turning on the spot must not drop crumbs still ahead on the trail
+        before = list(node._crumbs)
+        for yaw in (1.5, 3.1, -1.5):
+            node._cart = (2.0, 0.0, yaw)
+            node._update_trail((3.5, 0.3))
+        assert list(node._crumbs) == before
     finally:
         node.destroy_node()
 
@@ -119,6 +126,24 @@ def test_breadcrumb_front_is_a_corridor():
         assert front == math.inf
         node._scan = scan({0: 0.5})                   # straight ahead -> blocked
         assert node._obstacle_sectors((5.0, 0.0))[0] == pytest.approx(0.5)
+    finally:
+        node.destroy_node()
+
+
+def test_breadcrumb_side_gap_front_half_only():
+    node = FollowMeBreadcrumbNode()
+    try:
+        def hit(x, y):                                # base_link point -> beam
+            ang = math.degrees(math.atan2(y, x - 0.25))
+            return {round(ang): math.hypot(x - 0.25, y)}
+        # Shelf end 0.36 m left of centre beside the front half -> gap 0.07 m
+        node._scan = scan(hit(0.30, 0.36))
+        left, right = node._side_gaps((5.0, 0.0))
+        assert left == pytest.approx(0.07, abs=0.02)
+        assert right == math.inf
+        # Same distance beside the rear half is ignored (turning cannot help)
+        node._scan = scan(hit(-0.30, 0.36))
+        assert node._side_gaps((5.0, 0.0)) == (math.inf, math.inf)
     finally:
         node.destroy_node()
 

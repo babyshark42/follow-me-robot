@@ -19,6 +19,9 @@ Differences to follow_me_node
     a ±40° cone, so a shelf corner beside a narrow gap does not block it.
   - Avoidance turns towards the trail and stops turning as soon as the
     corridor is clear.
+  - Speed is limited by the curvature of the trail ahead, and the cart
+    turns away from anything closer than SIDE_KEEP_M beside its front half,
+    so it does not swing wide in a tight corner and clip the shelf end.
 
 Topics
 ------
@@ -70,8 +73,11 @@ CRUMB_SPACING_M = 0.40    # drop a crumb each time the person moves this far
 CRUMB_REACHED_M = 0.35    # crumb counts as passed when the cart is this close
 MAX_CRUMBS      = 200     # ~50 m of trail
 SKIP_SEARCH     = 20      # crumbs ahead searched for the closest one
-BEHIND_DROP_M   = 1.0     # a crumb behind the cart and this close is passed
+BEHIND_DROP_M   = 1.0     # a crumb the cart is past (along the trail) and
+                          # this close counts as passed
 LOOKAHEAD_M     = 0.8     # carrot distance along the trail
+CURVE_RATE      = 0.8     # rad/s: speed limited so v·κ stays below this
+                          # (leaves 0.4 of MAX_ANGULAR_VEL to correct errors)
 
 # ── LiDAR obstacle avoidance (same zones as follow_me_node) ───────────────
 FRONT_HALF_DEG     = 40
@@ -88,6 +94,14 @@ SELF_HALF_X_M      = 0.40          # cart 0.70 x 0.50 m + 5 cm margin
 SELF_HALF_Y_M      = 0.30
 PERSON_MASK_M      = 0.45          # person radius 0.22 m + UWB error
 CORRIDOR_HALF_Y_M  = 0.35          # cart half width 0.25 m + 10 cm
+
+# ── Side clearance (front half of the cart) ───────────────────────────────
+CART_HALF_Y_M      = 0.29          # body 0.25 m, wheels reach 0.29 m
+SIDE_X_RANGE_M     = (0.0, 0.70)   # base_link x: front half + 0.35 m ahead.
+                                   # The cart pivots on the front axle, so
+                                   # turning away only clears the front half
+SIDE_KEEP_M        = 0.12          # keep at least this gap beside the cart
+SIDE_PUSH_RATE     = 0.8           # rad/s turn-away at zero gap
 
 
 def trilaterate(d):
@@ -203,22 +217,39 @@ class FollowMeBreadcrumbNode(Node):
 
     # ── LiDAR ─────────────────────────────────────────────────────────────
 
-    def _obstacle_sectors(self, person_cart):
-        """(min_front, min_left, min_right) without self hits and the person."""
-        if self._scan is None:
-            return math.inf, math.inf, math.inf
+    def _hit_points(self, person_cart):
+        """(angles, ranges, hx, hy, valid): scan hits in base_link, with the
+        cart's own body and the followed person marked invalid."""
         scan   = self._scan
         ranges = np.asarray(scan.ranges, dtype=float)
         angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
         valid  = (np.isfinite(ranges) &
                   (ranges >= scan.range_min) & (ranges <= scan.range_max))
-
-        # Hit points in base_link (2D)
         finite = np.where(np.isfinite(ranges), ranges, 0.0)   # inf*cos(90°) = nan
         hx = LIDAR_X_M + finite * np.cos(angles)
         hy = finite * np.sin(angles)
         valid &= ~((np.abs(hx) < SELF_HALF_X_M) & (np.abs(hy) < SELF_HALF_Y_M))
         valid &= np.hypot(hx - person_cart[0], hy - person_cart[1]) > PERSON_MASK_M
+        return angles, ranges, hx, hy, valid
+
+    def _side_gaps(self, person_cart):
+        """(left, right) gap between the cart's side and the nearest hit
+        beside its front half."""
+        if self._scan is None:
+            return math.inf, math.inf
+        _, _, hx, hy, valid = self._hit_points(person_cart)
+        beside = valid & (hx >= SIDE_X_RANGE_M[0]) & (hx <= SIDE_X_RANGE_M[1])
+
+        def gap(m):
+            return float(np.min(np.abs(hy[m])) - CART_HALF_Y_M) if np.any(m) else math.inf
+
+        return gap(beside & (hy > 0.0)), gap(beside & (hy < 0.0))
+
+    def _obstacle_sectors(self, person_cart):
+        """(min_front, min_left, min_right) without self hits and the person."""
+        if self._scan is None:
+            return math.inf, math.inf, math.inf
+        angles, ranges, hx, hy, valid = self._hit_points(person_cart)
 
         def sector(lo, hi):
             m = valid & (angles >= math.radians(lo)) & (angles <= math.radians(hi))
@@ -252,10 +283,13 @@ class FollowMeBreadcrumbNode(Node):
             self._crumbs.popleft()
 
         # A crumb the cart drove past slightly off-line (> CRUMB_REACHED_M)
-        # would put the carrot behind it and make it circle back
-        while self._crumbs:
-            bx, by = self._to_cart(*self._crumbs[0])
-            if bx >= 0.0 or math.hypot(bx, by) > BEHIND_DROP_M:
+        # would put the carrot behind it and make it circle back. "Past" is
+        # measured along the trail (c0 -> c1), not from the cart's heading,
+        # which swings around while it turns on the spot
+        while len(self._crumbs) >= 2:
+            (x0, y0), (x1, y1) = self._crumbs[0], self._crumbs[1]
+            along = (cart_xy[0] - x0) * (x1 - x0) + (cart_xy[1] - y0) * (y1 - y0)
+            if along <= 0.0 or math.dist(self._crumbs[0], cart_xy) > BEHIND_DROP_M:
                 break
             self._crumbs.popleft()
 
@@ -321,6 +355,17 @@ class FollowMeBreadcrumbNode(Node):
         trail_linear *= max(0.0, math.cos(heading))
         trail_angular = KP_HEADING * heading
 
+        # Slow down before bends: pure-pursuit curvature κ = 2·sin(α)/d to
+        # the carrot and to a point twice as far, v ≤ CURVE_RATE / κ
+        kappa = 0.0
+        for ahead in (LOOKAHEAD_M, 2.0 * LOOKAHEAD_M):
+            px, py = self._to_cart(*point_along(path, ahead))
+            d = math.hypot(px, py)
+            if d > 0.1:
+                kappa = max(kappa, 2.0 * abs(py) / (d * d))   # 2·sin(α)/d
+        if kappa > 1e-3:
+            trail_linear = min(trail_linear, CURVE_RATE / kappa)
+
         # ── LiDAR obstacle avoidance
         # Same zones as follow_me_node, but turn towards the trail (the person
         # walked there, so it is known to be free) and leave the turn as soon
@@ -358,6 +403,18 @@ class FollowMeBreadcrumbNode(Node):
                 throttle_duration_sec=0.3)
         else:
             linear, angular = trail_linear, trail_angular
+
+        # Keep a gap beside the front half (not while turning on the spot)
+        if not self._avoiding:
+            gap_left, gap_right = self._side_gaps(person_cart)
+            for gap, away in ((gap_left, -1.0), (gap_right, 1.0)):
+                if gap < SIDE_KEEP_M:
+                    push     = (SIDE_KEEP_M - max(gap, 0.0)) / SIDE_KEEP_M
+                    angular += away * SIDE_PUSH_RATE * push
+                    linear  *= 1.0 - 0.5 * push
+                    self.get_logger().warn(
+                        f'[SIDE] {"left" if away < 0 else "right"} gap {gap:.2f}m '
+                        f'— easing away', throttle_duration_sec=0.5)
 
         cmd           = Twist()
         cmd.linear.x  = max(0.0, min(MAX_LINEAR_VEL, linear))

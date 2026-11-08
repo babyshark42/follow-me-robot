@@ -42,7 +42,9 @@ LOG_DIR = os.path.join(ROOT, 'log', 'compare_followers')
 
 ROUTES = {
     'uturn': [(6.25, -0.3), (6.25, 3.0), (1.5, 3.0)],
-    'tight': [(5.85, -0.3), (5.85, 2.05), (1.5, 2.05)],   # 0.35 m off the shelf
+    # 0.35 m past the shelf end; 0.47 m above its top edge (closer and the
+    # test person, who has no avoidance, clips the shelf itself)
+    'tight': [(5.85, -0.3), (5.85, 2.2), (1.5, 2.2)],
 }
 REACHED_M = 1.6           # cart caught up if it ends within the hold distance
 PEDESTRIANS = ('random_person', 'random_person_2', 'random_person_3')
