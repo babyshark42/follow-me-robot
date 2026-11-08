@@ -4,7 +4,7 @@
   <a href="docs/media/demo.mp4"><img src="docs/media/demo.webp" width="720" alt="Demo (6x speed)"></a>
 </p>
 
-> 🎬 **[วิดีโอสาธิตความเร็วจริง (docs/media/demo.mp4, 4 นาที 40 วินาที)](docs/media/demo.mp4)** — ภาพด้านบนเร่งความเร็ว 6 เท่า
+> 🎬 **[วิดีโอสาธิตความเร็วจริง (docs/media/demo.mp4, ประมาณ 5 นาที)](docs/media/demo.mp4)** — ภาพด้านบนเร่งความเร็ว 6 เท่า
 >
 > วิดีโอมี 6 ตอน แต่ละตอนเปิด sim ใหม่ กล้องมองจากด้านบน
 > 1. **MANUAL** ขับรถด้วย `cart_teleop_node` แล้วขับเข้าหาผู้ใช้ safety layer ลดความเร็วแล้วหยุดรถเอง จากนั้นถอยออกได้
