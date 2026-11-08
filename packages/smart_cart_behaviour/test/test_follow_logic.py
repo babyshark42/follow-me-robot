@@ -1,0 +1,160 @@
+"""Unit tests for the follow / safety logic (no simulator needed).
+
+    colcon test --base-paths packages --packages-select smart_cart_behaviour \
+        --pytest-args -k follow_logic
+"""
+
+import math
+import time
+
+import numpy as np
+import pytest
+import rclpy
+from geometry_msgs.msg import Twist, Vector3
+from sensor_msgs.msg import LaserScan
+
+from smart_cart_behaviour.follow_me_breadcrumb_node import (
+    FollowMeBreadcrumbNode, path_length, point_along, trilaterate)
+from smart_cart_behaviour.follow_me_node import FollowMeNode
+from smart_cart_behaviour.obstacle_stop_node import ObstacleStopNode
+from smart_cart_navigation.uwb_filter_node import ANCHORS, Kalman2D
+
+
+@pytest.fixture(scope='module', autouse=True)
+def ros():
+    rclpy.init()
+    yield
+    rclpy.shutdown()
+
+
+def scan(hits, default=math.inf):
+    """360-beam LaserScan; `hits` maps angle in degrees -> range."""
+    msg = LaserScan()
+    msg.angle_min, msg.angle_max = -math.pi, math.pi
+    msg.angle_increment = 2 * math.pi / 360
+    msg.range_min, msg.range_max = 0.12, 12.0
+    ranges = [default] * 360
+    for deg, r in hits.items():
+        ranges[int(round((math.radians(deg) + math.pi) / msg.angle_increment)) % 360] = r
+    msg.ranges = ranges
+    return msg
+
+
+# ── UWB ──────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize('p', [(2.0, 1.0), (-1.5, 0.3), (0.5, -3.0)])
+def test_trilateration_exact(p):
+    p = np.array(p)
+    d = [np.linalg.norm(p - a) for a in ANCHORS]
+    assert np.allclose(trilaterate(d), p, atol=1e-9)
+
+
+def test_kalman_converges_to_constant_position():
+    kf = Kalman2D()
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        out = kf.update([1.0 + rng.normal(0, 0.3), -2.0 + rng.normal(0, 0.3)])
+    assert np.allclose(out, [1.0, -2.0], atol=0.2)
+
+
+# ── Trail helpers ────────────────────────────────────────────────────────
+
+def test_point_along_and_length():
+    path = [(0, 0), (1, 0), (1, 1)]
+    assert path_length(path) == pytest.approx(2.0)
+    assert point_along(path, 0.5) == pytest.approx((0.5, 0.0))
+    assert point_along(path, 1.5) == pytest.approx((1.0, 0.5))
+    assert point_along(path, 9.0) == (1, 1)           # past the end -> last point
+
+
+def test_trail_drops_crumbs_the_cart_has_passed():
+    node = FollowMeBreadcrumbNode()
+    try:
+        node._cart = (2.0, 0.0, 0.0)                  # at x = 2 m facing +x
+        # Crumb passed 0.5 m off-line (too far for CRUMB_REACHED_M) and
+        # crumbs still ahead
+        node._crumbs.extend([(1.6, 0.5), (2.6, 0.3), (3.0, 0.3)])
+        node._update_trail((3.5, 0.3))
+        assert list(node._crumbs)[0] == (2.6, 0.3)
+        assert node._crumbs[-1] == (3.5, 0.3)
+    finally:
+        node.destroy_node()
+
+
+# ── LiDAR filters ────────────────────────────────────────────────────────
+
+def test_direct_follower_ignores_own_body():
+    node = FollowMeNode()
+    try:
+        # 0.20 m at ±70° is the cart's own frame (lidar at x = 0.25 m)
+        node._scan = scan({70: 0.20, -70: 0.20, 75: 1.3})
+        front, left, right = node._obstacle_sectors()
+        assert left == pytest.approx(1.3)
+        assert right == math.inf
+    finally:
+        node.destroy_node()
+
+
+def test_direct_follower_ignores_followed_person():
+    node = FollowMeNode()
+    try:
+        node._scan = scan({0: 0.97})                  # person at 1.25 m from centre
+        node._person_xy = (1.25, 0.0)
+        assert node._obstacle_sectors()[0] == math.inf
+        node._person_xy = (3.0, 2.0)                  # person elsewhere -> obstacle
+        assert node._obstacle_sectors()[0] == pytest.approx(0.97)
+    finally:
+        node.destroy_node()
+
+
+def test_breadcrumb_front_is_a_corridor():
+    node = FollowMeBreadcrumbNode()
+    try:
+        # Shelf corner 0.5 m ahead but 0.45 m to the side: outside the
+        # 0.35 m corridor, so not "in front" (a ±40° cone would count it)
+        x, y = 0.5 + 0.25, 0.45                       # base_link
+        ang = math.degrees(math.atan2(y, x - 0.25))
+        node._scan = scan({round(ang): math.hypot(x - 0.25, y)})
+        front, _, _ = node._obstacle_sectors((5.0, 0.0))
+        assert front == math.inf
+        node._scan = scan({0: 0.5})                   # straight ahead -> blocked
+        assert node._obstacle_sectors((5.0, 0.0))[0] == pytest.approx(0.5)
+    finally:
+        node.destroy_node()
+
+
+# ── Safety layer ─────────────────────────────────────────────────────────
+
+class Capture:
+    def __init__(self):
+        self.msg = None
+
+    def publish(self, msg):
+        self.msg = msg
+
+
+@pytest.mark.parametrize('dist, k', [(0.3, 0.0), (0.6, 0.5), (1.0, 0.8), (3.0, 1.0)])
+def test_safety_scales_speed(dist, k):
+    node = ObstacleStopNode()
+    try:
+        node._cmd_pub = Capture()
+        node._readings = {'lidar': (dist, time.monotonic())}
+        node._cmd_cb(Twist(linear=Vector3(x=0.8), angular=Vector3(z=1.0)))
+        out = node._cmd_pub.msg
+        assert out.linear.x == pytest.approx(0.8 * k)
+        # Emergency zone still lets the cart turn away at full rate
+        assert out.angular.z == pytest.approx(1.0 if k == 0.0 else k)
+    finally:
+        node.destroy_node()
+
+
+def test_safety_uses_closest_sensor_and_stops_on_stale_lidar():
+    node = ObstacleStopNode()
+    try:
+        now = time.monotonic()
+        node._readings = {'lidar': (3.0, now), 'us_left': (0.3, now)}
+        assert node._closest_obstacle() == pytest.approx(0.3)
+        node._readings = {'lidar': (3.0, now - 1.0)}
+        assert node._closest_obstacle() == 0.0
+    finally:
+        node.destroy_node()

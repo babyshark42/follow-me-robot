@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""
+Compare the two follow controllers on the same route:
+follow_me_node (follower:=direct, straight at the person) and
+follow_me_breadcrumb_node (follower:=breadcrumb, along the person's trail).
+
+    python3 scripts/experiments/compare_followers.py                    # both, uturn
+    python3 scripts/experiments/compare_followers.py --route tight      # both, tight
+    python3 scripts/experiments/compare_followers.py breadcrumb         # one
+    python3 scripts/experiments/compare_followers.py --no-random        # no pedestrians
+
+Each run starts its own headless simulation (start_all.launch.py
+gui:=false follower:=...). Routes (person waypoints, world frame):
+  uturn  down the main aisle, through the 1.5 m gap after shelf A (0.75 m
+         from its end) and back along the upper aisle
+  tight  same U-turn but hugging the end and top side of shelf A
+
+Writes docs/media/follower_compare_<route>[_norandom].png and prints a
+metrics table (random pedestrians are drawn grey).
+Everything is measured from Gazebo ground truth.
+"""
+
+import math
+import os
+import signal
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+from std_msgs.msg import String
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
+WORLD = os.path.join(ROOT, 'packages', 'smart_cart_gazebo', 'worlds', 'supermarket.sdf')
+OUT_PNG = os.path.join(ROOT, 'docs', 'media', 'follower_compare_{route}.png')
+LOG_DIR = os.path.join(ROOT, 'log', 'compare_followers')
+
+ROUTES = {
+    'uturn': [(6.25, -0.3), (6.25, 3.0), (1.5, 3.0)],
+    'tight': [(5.85, -0.3), (5.85, 2.05), (1.5, 2.05)],   # 0.35 m off the shelf
+}
+REACHED_M = 1.6           # cart caught up if it ends within the hold distance
+PEDESTRIANS = ('random_person', 'random_person_2', 'random_person_3')
+PERSON_SPEED = 0.6
+HOLD_END_SEC = 12.0
+RUN_TIMEOUT_SEC = 150.0
+CART_L, CART_W = 0.70, 0.50
+TOUCH_M = 0.05            # clearance below this counts as touching
+PERSON_R = 0.22           # user's body radius (person_actor.sdf torso)
+
+
+def load_boxes():
+    """Obstacle boxes (cx, cy, sx, sy, yaw) a cart could hit, from the world SDF."""
+    boxes = []
+    for m in ET.parse(WORLD).getroot().iter('model'):
+        size = m.find('.//collision//box/size')
+        pose = (m.findtext('pose') or '0 0 0 0 0 0').split()
+        if size is None or m.get('name') == 'ground_plane':
+            continue
+        sx, sy, sz = map(float, size.text.split())
+        x, y, z, yaw = float(pose[0]), float(pose[1]), float(pose[2]), float(pose[5])
+        if z - sz / 2 < 0.5 and sz > 0.05:      # reaches down to cart height
+            boxes.append((x, y, sx, sy, yaw))
+    return boxes
+
+
+def cart_outline(cart):
+    """Points on the cart rectangle (world frame)."""
+    x, y, yaw = cart
+    c, s = math.cos(yaw), math.sin(yaw)
+    pts = []
+    for i in range(9):
+        u = -CART_L / 2 + CART_L * i / 8
+        pts += [(u, -CART_W / 2), (u, CART_W / 2)]
+    for i in range(1, 6):
+        v = -CART_W / 2 + CART_W * i / 6
+        pts += [(-CART_L / 2, v), (CART_L / 2, v)]
+    return [(x + c * u - s * v, y + s * u + c * v) for u, v in pts]
+
+
+def person_gap(cart, person):
+    """Gap between the cart rectangle and the user's body (0 = touching)."""
+    return max(0.0, min(math.hypot(px - person[0], py - person[1])
+                        for px, py in cart_outline(cart)) - PERSON_R)
+
+
+def clearance(cart, boxes):
+    """Smallest gap between the cart rectangle and any box (0 = touching)."""
+    outline = cart_outline(cart)
+    best = math.inf
+    for bx, by, sx, sy, byaw in boxes:
+        bc, bs = math.cos(-byaw), math.sin(-byaw)
+        for wx, wy in outline:
+            px, py = wx - bx, wy - by
+            lx, ly = bc * px - bs * py, bs * px + bc * py
+            dx, dy = max(abs(lx) - sx / 2, 0.0), max(abs(ly) - sy / 2, 0.0)
+            best = min(best, math.hypot(dx, dy))
+    return best
+
+
+def yaw_of(q):
+    return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+
+class Runner(Node):
+
+    def __init__(self):
+        super().__init__('compare_followers')
+        self.cart = self.person = None
+        self.mode = None
+        self.peds = {}
+        for name in PEDESTRIANS:
+            self.create_subscription(
+                Odometry, f'/{name}/ground_truth',
+                lambda m, n=name: self.peds.__setitem__(n, self._xy(m)), 10)
+        self.mode_pub = self.create_publisher(String, '/nav/mode_cmd', 10)
+        self.person_pub = self.create_publisher(Twist, '/person/cmd_vel', 10)
+        self.create_subscription(Odometry, '/smart_cart/ground_truth', self._cart_cb, 10)
+        self.create_subscription(Odometry, '/person/ground_truth', self._person_cb, 10)
+        self.create_subscription(String, '/nav/current_mode',
+                                 lambda m: setattr(self, 'mode', m.data), 10)
+
+    @staticmethod
+    def _xy(m):
+        return (m.pose.pose.position.x, m.pose.pose.position.y)
+
+    def _cart_cb(self, m):
+        p = m.pose.pose
+        self.cart = (p.position.x, p.position.y, yaw_of(p.orientation))
+
+    def _person_cb(self, m):
+        p = m.pose.pose
+        self.person = (p.position.x, p.position.y, yaw_of(p.orientation))
+
+    def walk_to(self, x, y):
+        px, py, pyaw = self.person
+        t = Twist()
+        if math.hypot(x - px, y - py) < 0.15:
+            self.person_pub.publish(t)
+            return True
+        err = math.atan2(y - py, x - px) - pyaw
+        err = math.atan2(math.sin(err), math.cos(err))
+        t.angular.z = max(-1.5, min(1.5, 2.5 * err))
+        t.linear.x = PERSON_SPEED if abs(err) < 0.3 else 0.0
+        self.person_pub.publish(t)
+        return False
+
+
+def start_sim(log, follower='breadcrumb', random_people=True):
+    proc = subprocess.Popen(
+        ['ros2', 'launch', 'smart_cart_behaviour', 'start_all.launch.py', 'gui:=false',
+         f'follower:={follower}', f'random_people:={str(random_people).lower()}'],
+        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        with open(log.name) as f:
+            if 'READY' in f.read():
+                return proc
+        time.sleep(1)
+    raise RuntimeError('simulation did not become READY')
+
+
+def run(follower, route, random_people=True):
+    os.makedirs(LOG_DIR, exist_ok=True)
+    sim_log = open(os.path.join(LOG_DIR, f'{follower}_{route}_sim.log'), 'w')
+    sim = start_sim(sim_log, follower, random_people)
+    time.sleep(3)
+    waypoints = ROUTES[route]
+
+    rclpy.init()
+    n = Runner()
+    boxes = load_boxes()
+    trace = []                    # (t, cart, person)
+    peds = []                     # (t, {name: (x, y)})
+    try:
+        while n.cart is None or n.person is None:
+            rclpy.spin_once(n, timeout_sec=0.1)
+        # A single publish right after start can be lost before discovery
+        while n.mode != 'FOLLOW':
+            n.mode_pub.publish(String(data='FOLLOW'))
+            for _ in range(5):
+                rclpy.spin_once(n, timeout_sec=0.1)
+        t0 = time.monotonic()
+        wp, end_t = 0, None
+        while time.monotonic() - t0 < RUN_TIMEOUT_SEC:
+            rclpy.spin_once(n, timeout_sec=0.05)
+            if wp < len(waypoints) and n.walk_to(*waypoints[wp]):
+                wp += 1
+            if wp == len(waypoints) and end_t is None:
+                end_t = time.monotonic() + HOLD_END_SEC
+            if end_t and time.monotonic() > end_t:
+                break
+            if not trace or time.monotonic() - t0 - trace[-1][0] >= 0.05:
+                trace.append((time.monotonic() - t0, n.cart, n.person))
+                peds.append(dict(n.peds))
+        n.person_pub.publish(Twist())
+        n.mode_pub.publish(String(data='STOP'))
+    finally:
+        n.destroy_node()
+        rclpy.shutdown()
+        try:
+            os.killpg(sim.pid, signal.SIGINT)
+            sim.wait(timeout=15)
+        except ProcessLookupError:
+            pass
+        except subprocess.TimeoutExpired:
+            os.killpg(sim.pid, signal.SIGKILL)
+        sim_log.close()
+
+    gaps = [clearance(c, boxes) for _, c, _ in trace]
+    dt = 0.05
+    stuck = 0.0
+    for (ta, ca, pa), (tb, cb, _) in zip(trace, trace[1:]):
+        speed = math.hypot(cb[0] - ca[0], cb[1] - ca[1]) / max(tb - ta, 1e-3)
+        if math.hypot(pa[0] - ca[0], pa[1] - ca[1]) > 2.0 and speed < 0.05:
+            stuck += tb - ta
+    log_text = open(sim_log.name).read()
+    _, c_end, p_end = trace[-1]
+    final = math.hypot(p_end[0] - c_end[0], p_end[1] - c_end[1])
+    ped_dists = [math.hypot(px - c[0], py - c[1])
+                 for (_, c, _), seen in zip(trace, peds) for px, py in seen.values()]
+    return dict(
+        follower=follower, route=route, trace=trace, peds=peds,
+        random_people=random_people,
+        min_ped=min(ped_dists, default=math.inf),
+        min_user=min(person_gap(c, p) for _, c, p in trace),
+        reached=wp == len(waypoints) and final <= REACHED_M,
+        min_gap=min(gaps),
+        touch_sec=sum(dt for g in gaps if g < TOUCH_M),
+        stuck_sec=stuck,
+        avoid_events=log_text.count('[AVOID] Obstacle'),
+        final_dist=final,
+        duration=trace[-1][0],
+    )
+
+
+def plot(results):
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+
+    fig, axes = plt.subplots(1, len(results), figsize=(6.5 * len(results), 5.2),
+                             squeeze=False)
+    for ax, r in zip(axes[0], results):
+        for bx, by, sx, sy, _ in load_boxes():
+            ax.add_patch(Rectangle((bx - sx / 2, by - sy / 2), sx, sy,
+                                   color='#9e9e9e', alpha=0.6, lw=0))
+        px = [p[0] for _, _, p in r['trace']]
+        py = [p[1] for _, _, p in r['trace']]
+        cx = [c[0] for _, c, _ in r['trace']]
+        cy = [c[1] for _, c, _ in r['trace']]
+        for name in PEDESTRIANS:
+            pts = [seen[name] for seen in r['peds'] if name in seen]
+            if pts:
+                ax.plot([q[0] for q in pts], [q[1] for q in pts], ':', color='#8a8a8a',
+                        lw=1.2, label='random pedestrians' if name == PEDESTRIANS[0] else None)
+        ax.plot(px, py, '--', color='#1e6fd9', lw=1.6, label='person')
+        ax.plot(cx, cy, '-', color='#e0561b', lw=2.2, label='cart')
+        ax.plot(cx[0], cy[0], 'o', color='#e0561b')
+        ax.plot(px[-1], py[-1], 's', color='#1e6fd9')
+        ax.set_xlim(-1.0, 8.0)
+        ax.set_ylim(-1.5, 4.6)
+        ax.set_aspect('equal')
+        ax.grid(alpha=0.3)
+        ax.set_xlabel('x [m]')
+        ax.set_ylabel('y [m]')
+        ax.set_title(f"{r['follower']} ({r['route']}): min gap {r['min_gap']:.2f} m, "
+                     f"touching {r['touch_sec']:.1f} s, stuck {r['stuck_sec']:.1f} s",
+                     fontsize=10)
+        ax.legend(loc='lower right', fontsize=8)
+    fig.tight_layout()
+    out = OUT_PNG.format(route=results[0]['route'])
+    if not results[0]['random_people']:
+        out = out.replace('.png', '_norandom.png')
+    fig.savefig(out, dpi=130)
+    return out
+
+
+def main():
+    args = sys.argv[1:]
+    route = 'uturn'
+    if '--route' in args:
+        i = args.index('--route')
+        route = args[i + 1]
+        del args[i:i + 2]
+    random_people = '--no-random' not in args
+    args = [a for a in args if a != '--no-random']
+    followers = args or ['direct', 'breadcrumb']
+    results = [run(f, route, random_people) for f in followers]
+    print(f"{'follower':<11} {'reached':>7} {'min gap':>8} {'touch s':>8} "
+          f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped min':>8} {'user gap':>9}")
+    for r in results:
+        print(f"{r['follower']:<11} {str(r['reached']):>7} {r['min_gap']:8.2f} "
+              f"{r['touch_sec']:8.1f} {r['stuck_sec']:8.1f} {r['avoid_events']:6d} "
+              f"{r['final_dist']:8.2f} {r['duration']:7.1f} {r['min_ped']:8.2f} {r['min_user']:9.2f}")
+    print(f'wrote {plot(results)}')
+
+
+if __name__ == '__main__':
+    main()
