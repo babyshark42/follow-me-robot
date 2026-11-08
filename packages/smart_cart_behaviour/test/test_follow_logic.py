@@ -88,6 +88,21 @@ def test_trail_drops_crumbs_the_cart_has_passed():
         node.destroy_node()
 
 
+def test_trail_ignores_jitter_of_a_standing_person():
+    node = FollowMeBreadcrumbNode()
+    try:
+        node._cart = (0.0, 0.0, 0.0)
+        node._crumbs.extend([(1.0, 0.0), (1.4, 0.0), (1.8, 0.0)])
+        # Estimate swinging ±0.22 m across (2.2, 0) while the person stands:
+        # each sample is a crumb spacing from the last one
+        for p in [(2.2, 0.22), (2.2, -0.22)] * 6:
+            node._update_trail(p)
+        path = [node._cart[:2], *node._crumbs, (2.2, 0.0)]
+        assert path_length(path) < 2.2 + 1.0     # piling up would add ~4 m
+    finally:
+        node.destroy_node()
+
+
 # ── LiDAR filters ────────────────────────────────────────────────────────
 
 def test_direct_follower_ignores_own_body():
@@ -148,15 +163,48 @@ def test_breadcrumb_side_gap_front_half_only():
         node.destroy_node()
 
 
+def shelf_right(y=-0.5, x_max=3.0, extra=None):
+    """Scan of a shelf face along the cart at lateral offset y (lidar frame)."""
+    hits = {d: abs(y) / math.sin(math.radians(-d)) for d in range(-89, 0)
+            if abs(y) / math.tan(math.radians(-d)) < x_max}
+    hits.update(extra or {})
+    return scan(hits)
+
+
 def test_breadcrumb_caution_zone():
     node = FollowMeBreadcrumbNode()
     try:
-        node._scan = scan({-40: 1.0})                 # someone ahead-right
-        assert node._caution((5.0, 0.0))
+        node._cart = (0.0, 0.0, 0.0)
+        node._scan = shelf_right()                    # long shelf face beside
+        assert node._caution((5.0, 0.0), now=0.0)     # no old scan: moving
+        # Same shelf for a second while the cart drives forward
+        for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+            node._cart = (0.2 * t, 0.0, 0.0)
+            node._remember_scan(t)
+        assert not node._caution((5.0, 0.0), now=1.0)
+        node._scan = shelf_right(extra={30: 1.0})     # someone standing ahead-left
+        for t in (1.25, 1.5, 1.75, 2.0, 2.25):        # ... for a second
+            node._remember_scan(t)
+        assert node._caution((5.0, 0.0), now=2.25)
+        node._scan = shelf_right(extra={5: 1.2})      # in the corridor: always
+        assert node._caution((5.0, 0.0), now=2.25)
         node._scan = scan({-80: 1.2})                 # beside, not ahead
         assert not node._caution((5.0, 0.0))
         node._scan = scan({0: 1.0})                   # the followed user
         assert not node._caution((1.25, 0.0))
+    finally:
+        node.destroy_node()
+
+
+def test_breadcrumb_caution_sees_a_shelf_that_moved():
+    # A long object outside the corridor that was elsewhere a second ago
+    node = FollowMeBreadcrumbNode()
+    try:
+        node._cart = (0.0, 0.0, 0.0)
+        node._scan = shelf_right(y=-0.75)
+        node._remember_scan(0.0)
+        node._scan = shelf_right(y=-0.5)
+        assert node._caution((5.0, 0.0), now=1.0)
     finally:
         node.destroy_node()
 

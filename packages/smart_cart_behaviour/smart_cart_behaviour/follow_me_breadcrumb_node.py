@@ -19,7 +19,10 @@ Differences to follow_me_node
     a ±40° cone, so a shelf corner beside a narrow gap does not block it.
   - Avoidance turns towards the trail and stops turning as soon as the
     corridor is clear.
-  - Anything in a wide zone ahead caps the speed at CAUTION_SPEED, and a
+  - Anything in the corridor ahead, or a person-sized or moving object in a
+    wide zone around it (shelves beside a narrow aisle do not count), caps
+    the speed
+    at CAUTION_SPEED, and a
     blocked corridor first makes the cart wait BLOCK_WAIT_SEC before it
     turns away (people crossing are seen early and are not swept by the
     cart's corners).
@@ -65,6 +68,11 @@ MAX_LINEAR_VEL  = 0.8
 MAX_ANGULAR_VEL = 1.2
 KP_LINEAR       = 0.6
 KP_HEADING      = 1.5     # heading P-gain towards the lookahead point
+STOP_DECEL      = 0.5     # m/s²: v ≤ √(2·a·(direct − stop)) so the cart can
+STOP_AT_M       = 1.1     # always brake to STOP_AT_M from the straight-line
+                          # distance (the trail can be longer than it after a
+                          # bend and asks for full speed right behind the
+                          # person; DiffDrive brakes at 1.0 m/s², half is gentle)
 UWB_TIMEOUT_SEC = 1.0
 KALMAN_WARMUP   = 20      # cycles the cart holds still while the filter settles
 PERSON_Q        = 0.005   # Kalman Q in odom: a walking person moves ~0.03 m
@@ -76,6 +84,7 @@ CRUMB_SPACING_M = 0.40    # drop a crumb each time the person moves this far
                           # (above the filtered UWB noise, ~0.3 m p95 at 3 m)
 CRUMB_REACHED_M = 0.35    # crumb counts as passed when the cart is this close
 MAX_CRUMBS      = 200     # ~50 m of trail
+RECENT_CRUMBS   = 5       # last ~2 m of trail checked before adding a crumb
 SKIP_SEARCH     = 20      # crumbs ahead searched for the closest one
 BEHIND_DROP_M   = 1.0     # a crumb the cart is past (along the trail) and
                           # this close counts as passed
@@ -96,6 +105,13 @@ BLOCK_WAIT_SEC     = 2.0     # blocked: stand still this long before turning
 CAUTION_AHEAD_M    = 1.5     # anything up to this far ahead of the bumper ...
 CAUTION_HALF_Y_M   = 0.8     # ... and this far either side caps the speed
 CAUTION_SPEED      = 0.3     # m/s: stops within ~5 cm, for people stepping in
+STATIC_AGE_SEC     = 1.0     # outside the corridor only hits that moved since
+STATIC_MATCH_M     = 0.15    # a scan this old count (a shelf beside a narrow
+                             # aisle would hold the cart at 0.3 m/s all along
+                             # it; a person walking at 0.4 m/s moves 0.4 m)
+CLUSTER_GAP_M      = 0.2     # neighbouring hits closer than this are one object
+PERSON_SIZE_M      = 0.7     # objects smaller than this count as people even
+                             # when standing still (someone waiting to cross)
 TRAIL_SIDE_RAD     = 0.1     # carrot this far off-axis decides the turn side
 
 # ── LiDAR point filters ───────────────────────────────────────────────────
@@ -155,6 +171,7 @@ class FollowMeBreadcrumbNode(Node):
         self._uwb_last_t    = 0.0
         self._cart          = None          # (x, y, yaw) in odom
         self._scan          = None
+        self._scan_history  = deque()       # (t, hits in odom), last ~1 s
         self._kf            = self._new_filter()
         self._kf_cycles     = 0
         self._crumbs        = deque(maxlen=MAX_CRUMBS)
@@ -212,6 +229,19 @@ class FollowMeBreadcrumbNode(Node):
 
     def _scan_cb(self, msg: LaserScan):
         self._scan = msg
+        self._remember_scan(time.monotonic())
+
+    def _remember_scan(self, now):
+        """Keep the hits in odom every 0.25 s to tell moving things from
+        shelves."""
+        if self._cart is None or (self._scan_history and
+                                  now - self._scan_history[-1][0] < 0.25):
+            return
+        _, _, hx, hy, valid = self._hit_points((math.inf, math.inf))
+        self._scan_history.append((now, self._points_to_odom(hx[valid], hy[valid])))
+        while (len(self._scan_history) > 1 and
+               now - self._scan_history[1][0] >= STATIC_AGE_SEC):
+            self._scan_history.popleft()
 
     # ── Frames ────────────────────────────────────────────────────────────
 
@@ -256,14 +286,58 @@ class FollowMeBreadcrumbNode(Node):
 
         return gap(beside & (hy > 0.0)), gap(beside & (hy < 0.0))
 
-    def _caution(self, person_cart):
-        """True if anything is in the wide zone ahead of the bumper."""
+    def _points_to_odom(self, hx, hy):
+        cx, cy, cyaw = self._cart
+        c, s = math.cos(cyaw), math.sin(cyaw)
+        return np.column_stack((cx + c * hx - s * hy, cy + s * hx + c * hy))
+
+    @staticmethod
+    def _small_objects(hx, hy, valid):
+        """Mask of hits that belong to an object smaller than PERSON_SIZE_M
+        (hits split into objects by gaps between neighbouring beams)."""
+        small = np.zeros_like(valid)
+        idx = np.flatnonzero(valid)
+        if len(idx) == 0:
+            return small
+        pts    = np.column_stack((hx[idx], hy[idx]))
+        breaks = ((np.diff(idx) > 2) |
+                  (np.linalg.norm(np.diff(pts, axis=0), axis=1) > CLUSTER_GAP_M))
+        labels = np.concatenate(([0], np.cumsum(breaks)))
+        for k in range(labels[-1] + 1):
+            members = labels == k
+            span = pts[members].max(axis=0) - pts[members].min(axis=0)
+            if math.hypot(*span) < PERSON_SIZE_M:
+                small[idx[members]] = True
+        return small
+
+    def _caution(self, person_cart, now=None):
+        """Why the speed is capped ('corridor', 'person-sized', 'moving'), or
+        None: something in the corridor ahead of the bumper, or a person-sized
+        or moving object in the wide zone around it."""
         if self._scan is None:
-            return False
+            return None
         _, _, hx, hy, valid = self._hit_points(person_cart)
         front = SELF_HALF_X_M - 0.05                  # bumper, base_link x
-        return bool(np.any(valid & (hx > front) & (hx < front + CAUTION_AHEAD_M) &
-                           (np.abs(hy) < CAUTION_HALF_Y_M)))
+        zone  = (valid & (hx > front) & (hx < front + CAUTION_AHEAD_M) &
+                 (np.abs(hy) < CAUTION_HALF_Y_M))
+        if np.any(zone & (np.abs(hy) < CORRIDOR_HALF_Y_M)):
+            return 'corridor'
+        if not np.any(zone):
+            return None
+        small = zone & self._small_objects(hx, hy, valid)
+        if np.any(small):
+            i = int(np.flatnonzero(small)[np.argmin(np.hypot(hx[small], hy[small]))])
+            return (f'person-sized at ({hx[i]:.2f},{hy[i]:.2f}), user at '
+                    f'({person_cart[0]:.2f},{person_cart[1]:.2f})')
+        now = time.monotonic() if now is None else now
+        if (not self._scan_history or
+                now - self._scan_history[0][0] < STATIC_AGE_SEC or
+                len(self._scan_history[0][1]) == 0):
+            return 'moving'                           # no old scan yet: assume so
+        old  = self._scan_history[0][1]
+        pts  = self._points_to_odom(hx[zone], hy[zone])
+        gaps = np.min(np.linalg.norm(pts[:, None, :] - old[None, :, :], axis=2), axis=1)
+        return 'moving' if np.any(gaps > STATIC_MATCH_M) else None
 
     def _obstacle_sectors(self, person_cart):
         """(min_front, min_left, min_right) without self hits and the person."""
@@ -287,8 +361,11 @@ class FollowMeBreadcrumbNode(Node):
     # ── Trail ─────────────────────────────────────────────────────────────
 
     def _update_trail(self, person_odom):
-        if (not self._crumbs or
-                math.dist(self._crumbs[-1], person_odom) >= CRUMB_SPACING_M):
+        # New crumb only once the person is CRUMB_SPACING_M from the last few:
+        # a standing person's estimate jitters by ~0.3 m and would otherwise
+        # pile up a zigzag that makes the trail metres longer than it is
+        recent = list(self._crumbs)[-RECENT_CRUMBS:]
+        if all(math.dist(c, person_odom) >= CRUMB_SPACING_M for c in recent):
             self._crumbs.append(person_odom)
 
         # Skip to the closest of the next few crumbs (cart may have cut a
@@ -385,8 +462,13 @@ class FollowMeBreadcrumbNode(Node):
                 kappa = max(kappa, 2.0 * abs(py) / (d * d))   # 2·sin(α)/d
         if kappa > 1e-3:
             trail_linear = min(trail_linear, CURVE_RATE / kappa)
-        if self._caution(person_cart):
+        trail_linear = min(trail_linear, math.sqrt(
+            2.0 * STOP_DECEL * max(0.0, distance - STOP_AT_M)))
+        caution = self._caution(person_cart)
+        if caution:
             trail_linear = min(trail_linear, CAUTION_SPEED)
+            self.get_logger().info(f'[CAUTION] {caution} ahead — {CAUTION_SPEED} m/s',
+                                   throttle_duration_sec=0.5)
 
         # ── LiDAR obstacle avoidance
         # Same zones as follow_me_node, but turn towards the trail (the person

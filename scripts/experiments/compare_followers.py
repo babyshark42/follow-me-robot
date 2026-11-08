@@ -203,6 +203,10 @@ def stop_node(name):
 
 
 def start_sim(log, follower='breadcrumb', random_people=True):
+    # A gz server left over from an earlier run shares the topics and the new
+    # one never publishes; clear it first
+    subprocess.run(['pkill', '-9', '-f', 'gz sim -r'], check=False)
+    time.sleep(1)
     proc = subprocess.Popen(
         ['ros2', 'launch', 'smart_cart_behaviour', 'start_all.launch.py', 'gui:=false',
          f'follower:={follower}', f'random_people:={str(random_people).lower()}'],
@@ -232,8 +236,11 @@ def run(follower, route, random_people=True):
     trace = []                    # (t, cart, person)
     peds = []                     # (t, {name: (x, y)})
     try:
+        start_t = time.monotonic()
         while n.cart is None or n.person is None:
             rclpy.spin_once(n, timeout_sec=0.1)
+            if time.monotonic() - start_t > 30.0:
+                raise RuntimeError('no ground truth from the simulation')
         # A single publish right after start can be lost before discovery
         while n.mode != 'FOLLOW':
             n.mode_pub.publish(String(data='FOLLOW'))
@@ -279,7 +286,11 @@ def run(follower, route, random_people=True):
         except ProcessLookupError:
             pass
         except subprocess.TimeoutExpired:
-            os.killpg(sim.pid, signal.SIGKILL)
+            pass
+        try:
+            os.killpg(sim.pid, signal.SIGKILL)   # gz server can outlive launch
+        except ProcessLookupError:
+            pass
         sim_log.close()
 
     gaps = [clearance(c, boxes) for _, c, _ in trace]
