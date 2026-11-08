@@ -8,6 +8,7 @@ follow_me_breadcrumb_node (follower:=breadcrumb, along the person's trail).
     python3 scripts/experiments/compare_followers.py --route tight      # both, tight
     python3 scripts/experiments/compare_followers.py breadcrumb         # one
     python3 scripts/experiments/compare_followers.py --no-random        # no pedestrians
+    python3 scripts/experiments/compare_followers.py --route tight --dropout 3   # UWB lost 3 s
 
 Each run starts its own headless simulation (start_all.launch.py
 gui:=false follower:=...). Routes (person waypoints, world frame):
@@ -36,7 +37,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
-from std_msgs.msg import String
+from std_msgs.msg import Float32, String
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -57,6 +58,7 @@ CROSS_AFTER_M = 0.5       # start crossing once the user is this far past x = 3.
 CROSS_SPEED = 0.4
 REACHED_M = 1.6           # cart caught up if it ends within the hold distance
 PEDESTRIANS = ('random_person', 'random_person_2', 'random_person_3')
+DROPOUT_AT_Y = 1.0        # --dropout: silence UWB once the user is past this y
 YIELD_M = 1.0             # test person waits for a pedestrian this close ahead
 YIELD_HALF_RAD = math.radians(60)
 PERSON_SPEED = 0.6
@@ -134,6 +136,7 @@ class Runner(Node):
         self.crosser_pub = self.create_publisher(Twist, f'/{CROSSER}/cmd_vel', 10)
         self.yield_ignore = set()   # pedestrians the user just walks past
         self.mode_pub = self.create_publisher(String, '/nav/mode_cmd', 10)
+        self.dropout_pub = self.create_publisher(Float32, '/uwb/sim_dropout', 10)
         self.person_pub = self.create_publisher(Twist, '/person/cmd_vel', 10)
         self.create_subscription(Odometry, '/smart_cart/ground_truth', self._cart_cb, 10)
         self.create_subscription(Odometry, '/person/ground_truth', self._person_cb, 10)
@@ -220,7 +223,8 @@ def start_sim(log, follower='breadcrumb', random_people=True):
     raise RuntimeError('simulation did not become READY')
 
 
-def run(follower, route, random_people=True):
+def run(follower, route, random_people=True, dropout=0.0):
+    dropout_sec = dropout
     os.makedirs(LOG_DIR, exist_ok=True)
     sim_log = open(os.path.join(LOG_DIR, f'{follower}_{route}_sim.log'), 'w')
     sim = start_sim(sim_log, follower, random_people)
@@ -252,6 +256,12 @@ def run(follower, route, random_people=True):
             rclpy.spin_once(n, timeout_sec=0.05)
             if wp < len(waypoints) and n.walk_to(*waypoints[wp]):
                 wp += 1
+            # UWB silent while the user turns round the end of the shelf
+            if dropout and n.person[1] > DROPOUT_AT_Y:
+                n.dropout_pub.publish(Float32(data=dropout))
+                print(f'  t={time.monotonic() - t0:5.1f}s UWB dropout {dropout:.1f}s at '
+                      f'user ({n.person[0]:.2f},{n.person[1]:.2f})', flush=True)
+                dropout = 0.0
             if route == 'crossing' and CROSSER in n.peds:
                 before = crosser
                 if crosser == 'approach' and n.cross_to(*CROSS_FROM, PERSON_SPEED):
@@ -320,7 +330,7 @@ def run(follower, route, random_people=True):
               f'{v:.2f} m/s, pedestrian at {bearing:+.0f}° from the cart heading', flush=True)
     return dict(
         follower=follower, route=route, trace=trace, peds=peds,
-        random_people=random_people,
+        random_people=random_people, dropout=dropout_sec,
         min_ped=min(ped_dists, default=math.inf),
         min_user=min(person_gap(c, p) for _, c, p in trace),
         reached=wp == len(waypoints) and final <= REACHED_M,
@@ -368,12 +378,16 @@ def plot(results):
                  f"stuck {r['stuck_sec']:.1f} s, stop at {r['final_dist']:.2f} m")
         if r['min_ped'] < math.inf:
             title += f", pedestrian gap {r['min_ped']:.2f} m"
+        if r['dropout']:
+            title += f", UWB lost {r['dropout']:.0f} s"
         ax.set_title(title, fontsize=9)
         ax.legend(loc='lower right', fontsize=8)
     fig.tight_layout()
     out = OUT_PNG.format(route=results[0]['route'])
     if not results[0]['random_people']:
         out = out.replace('.png', '_norandom.png')
+    if results[0]['dropout']:
+        out = out.replace('.png', '_dropout.png')
     fig.savefig(out, dpi=130)
     return out
 
@@ -387,8 +401,13 @@ def main():
         del args[i:i + 2]
     random_people = '--no-random' not in args
     args = [a for a in args if a != '--no-random']
+    dropout = 0.0
+    if '--dropout' in args:
+        i = args.index('--dropout')
+        dropout = float(args[i + 1])
+        del args[i:i + 2]
     followers = args or ['direct', 'breadcrumb']
-    results = [run(f, route, random_people) for f in followers]
+    results = [run(f, route, random_people, dropout) for f in followers]
     print(f"{'follower':<11} {'reached':>7} {'min gap':>8} {'touch s':>8} "
           f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped gap':>8} {'user gap':>9}")
     for r in results:

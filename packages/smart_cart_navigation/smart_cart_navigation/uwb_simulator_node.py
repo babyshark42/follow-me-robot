@@ -9,10 +9,14 @@ when it is available, so
 wheel slip / collisions do not corrupt the simulated UWB ranges. Without
 it, it falls back to cart + person wheel odometry, which assumes the
 person spawned PERSON_SPAWN_X/Y metres from the cart.
+
+Publishing Float32 seconds on /uwb/sim_dropout silences the tag for that
+long (signal blocked by shelves or people) to test the follow node.
 """
 
 import math
 import random
+import time
 import numpy as np
 
 import rclpy
@@ -66,6 +70,9 @@ class UWBSimulatorNode(Node):
                                  lambda m: self._gt_cb('cart', m), 10)
         self.create_subscription(Odometry, '/person/ground_truth',
                                  lambda m: self._gt_cb('person', m), 10)
+
+        self._dropout_until = 0.0
+        self.create_subscription(Float32, '/uwb/sim_dropout', self._dropout_cb, 10)
 
         self._distances_pub = self.create_publisher(Float32MultiArray, '/uwb/distances', 10)
         self._distance_pub  = self.create_publisher(Float32,           '/uwb/distance',  10)
@@ -138,8 +145,12 @@ class UWBSimulatorNode(Node):
         return (cos_y * dx_world - sin_y * dy_world,
                 sin_y * dx_world + cos_y * dy_world)
 
+    def _dropout_cb(self, msg: Float32):
+        self._dropout_until = time.monotonic() + msg.data
+        self.get_logger().warn(f'[UWB] Simulated dropout for {msg.data:.1f}s')
+
     def _publish_uwb(self):
-        if not self._person_ready:
+        if not self._person_ready or time.monotonic() < self._dropout_until:
             return
 
         px, py = self._person_in_cart_frame()
