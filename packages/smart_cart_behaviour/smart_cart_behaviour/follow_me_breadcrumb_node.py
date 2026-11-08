@@ -291,14 +291,17 @@ class FollowMeBreadcrumbNode(Node):
         return angles, ranges, hx, hy, valid
 
     def _side_gaps(self, person_cart, now=None):
-        """((left, right) gap to shelves, (left, right) gap to people) beside
-        the front half of the cart. People = person-sized or moving objects."""
+        """((left, right) gap to shelves beside the front half, (left, right)
+        gap to people beside the whole cart). People = person-sized or moving
+        objects; a person beside the rear half matters while the cart drives
+        past them, a shelf there does not (turning cannot help)."""
         if self._scan is None:
             return (math.inf, math.inf), (math.inf, math.inf)
         _, ranges, hx, hy, valid = self._hit_points(person_cart)
         beside = valid & (hx >= SIDE_X_RANGE_M[0]) & (hx <= SIDE_X_RANGE_M[1])
-        people = beside & (self._small_objects(ranges, hx, hy, valid) |
-                           self._moved(hx, hy, beside, now))
+        along  = valid & (hx >= -SELF_HALF_X_M) & (hx <= SIDE_X_RANGE_M[1])
+        people = along & (self._small_objects(ranges, hx, hy, valid) |
+                          self._moved(hx, hy, along, now))
 
         def gap(m):
             return float(np.min(np.abs(hy[m])) - CART_HALF_Y_M) if np.any(m) else math.inf

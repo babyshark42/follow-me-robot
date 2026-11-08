@@ -28,6 +28,7 @@ Everything is measured from Gazebo ground truth.
 
 import math
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -304,14 +305,27 @@ def run(follower, route, random_people=True, dropout=0.0, person_filter='rw'):
         except ProcessLookupError:
             pass
         sim_log.close()
+        # Keep every run's log (the next run of the same route overwrites it)
+        runs = os.path.join(LOG_DIR, 'runs')
+        os.makedirs(runs, exist_ok=True)
+        kept = os.path.join(runs, f'{follower}_{route}_{time.strftime("%H%M%S")}.log')
+        shutil.copy(sim_log.name, kept)
+        print(f'  log: {os.path.relpath(kept, ROOT)}', flush=True)
 
     gaps = [clearance(c, boxes) for _, c, _ in trace]
     dt = 0.05
-    stuck = 0.0
+    stuck, stuck_from = 0.0, None
     for (ta, ca, pa), (tb, cb, _) in zip(trace, trace[1:]):
         speed = math.hypot(cb[0] - ca[0], cb[1] - ca[1]) / max(tb - ta, 1e-3)
         if math.hypot(pa[0] - ca[0], pa[1] - ca[1]) > 2.0 and speed < 0.05:
             stuck += tb - ta
+            stuck_from = ta if stuck_from is None else stuck_from
+        elif stuck_from is not None:
+            if tb - stuck_from > 1.0:
+                print(f'  stuck {stuck_from:5.1f}-{tb:5.1f}s with the user '
+                      f'{math.hypot(pa[0] - ca[0], pa[1] - ca[1]):.1f} m away, cart at '
+                      f'({ca[0]:.2f},{ca[1]:.2f})', flush=True)
+            stuck_from = None
     log_text = open(sim_log.name).read()
     _, c_end, p_end = trace[-1]
     final = math.hypot(p_end[0] - c_end[0], p_end[1] - c_end[1])

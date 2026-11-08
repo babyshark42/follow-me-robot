@@ -180,9 +180,12 @@ def test_breadcrumb_side_gap_shelves_and_people():
         assert shelves == (math.inf, math.inf)
         assert p_left == pytest.approx(0.07, abs=0.02) and p_right == math.inf
 
-        # Beside the rear half is ignored (turning cannot help there)
+        # Beside the rear half: a person still counts (the cart is driving
+        # past them), a shelf does not (turning cannot help there)
         node._scan = scan(hit(-0.30, 0.36))
-        assert node._side_gaps((5.0, 0.0), now=1.0) == ((math.inf,) * 2, (math.inf,) * 2)
+        shelves, (p_left, _) = node._side_gaps((5.0, 0.0), now=1.0)
+        assert shelves == (math.inf, math.inf)
+        assert p_left == pytest.approx(0.07, abs=0.02)
     finally:
         node.destroy_node()
 
