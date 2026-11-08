@@ -54,8 +54,7 @@
 - [6. ผลการทดสอบ](#6-ผลการทดสอบ)
 - [7. System Architecture](#7-system-architecture)
 - [8. สิ่งที่ปรับปรุงจากโค้ดตั้งต้น](#8-สิ่งที่ปรับปรุงจากโค้ดตั้งต้น)
-- [9. การสร้างวิดีโอ รูป และผังใหม่](#9-การสร้างวิดีโอ-รูป-และผังใหม่)
-- [10. เอกสารอื่น ๆ](#10-เอกสารอื่น-ๆ)
+- [9. เอกสารอื่น ๆ](#9-เอกสารอื่น-ๆ)
 
 ---
 
@@ -604,42 +603,7 @@ LiDAR ใช้กรวยด้านหน้า ±40° ตัดจุดท
 
 ---
 
-## 9. การสร้างวิดีโอ รูป และผังใหม่
-
-```bash
-# วิดีโอ 6 ตอน เปิด sim เองทีละตอน ใช้เวลาประมาณ 8 นาที → docs/media/demo.mp4 และ demo.webp
-python3 scripts/demo/record_demo.py
-python3 scripts/demo/record_demo.py blocked     # อัดใหม่เฉพาะตอนเดียวแล้วต่อรวมใหม่
-
-# รูปขนาดรถและห้อง (อ่านจาก URDF/SDF) → docs/media/cart_dimensions.png, world_map.png
-python3 docs/figures/make_figures.py
-
-# diagram ขั้นตอน design → model → control → docs/media/design_flow.png
-python3 docs/figures/make_design_flow.py
-
-# รูปตัวอย่างสมการในข้อ 5 (ค่าอ่านจากค่าคงที่ในโค้ด) → docs/media/eq_*.png
-python3 docs/figures/make_equation_figures.py
-
-# ทดสอบใน sim (ข้อ 6) แต่ละรอบเปิด sim ใหม่เอง รอบละประมาณ 1.5 นาที
-#   → docs/media/follower_compare_<route>[_norandom].png และตารางผล
-python3 scripts/experiments/compare_followers.py --route tight --no-random   # direct กับ breadcrumb
-python3 scripts/experiments/compare_followers.py --route uturn --no-random
-python3 scripts/experiments/compare_followers.py --route crossing breadcrumb  # คนเดินตัดหน้า
-python3 scripts/experiments/check_modes.py                                   # ปุ่ม STOP/FOLLOW/IDLE
-python3 scripts/experiments/measure_slip.py                                  # ล้อไถลหรือไม่ (ข้อ 4.2)
-
-# unit test (ไม่ต้องเปิด sim)
-python3 -m pytest packages/smart_cart_behaviour/test/test_follow_logic.py
-
-# ผัง architecture → Presentation/Smart_Cart_Architecture_A4.pdf, docs/media/architecture.png, .rosdiag.json
-python3 docs/architecture/make_architecture.py
-```
-
-`record_demo.py` จะ spawn กล้องมุมบน ([`demo_camera.sdf`](scripts/demo/demo_camera.sdf)) ให้ผู้ใช้เดินตาม waypoint ที่กำหนด กดปุ่มโหมดตามจังหวะ ตอน MANUAL จะเปิด `cart_teleop_node` ตัวจริงแล้วพิมพ์ปุ่มผ่าน pty ส่วนตอนคนตัดหน้าจะควบคุม `random_person_3` เอง แล้วเขียนข้อความทับบนทุกเฟรม ถ้าแก้โค้ด node ต้องแก้รายการ `NODES` ใน `make_architecture.py` ให้ตรงด้วย
-
----
-
-## 10. เอกสารอื่น ๆ
+## 9. เอกสารอื่น ๆ
 
 | เอกสาร | เนื้อหา |
 |---|---|
