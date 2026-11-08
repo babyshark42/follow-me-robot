@@ -306,3 +306,44 @@ def test_object_cut_short_by_a_nearer_one_is_not_person_sized():
             assert bool(mask[valid & (ranges > 0.4)].all()) is small
     finally:
         node.destroy_node()
+
+
+def test_pedestrian_keeps_clear_of_the_cart_body_but_may_walk_away():
+    from smart_cart_behaviour.random_person_node import RandomPersonNode
+    node = RandomPersonNode()
+    try:
+        node._others = {'smart_cart': (0.0, 0.0)}
+        node._cart_yaw = 0.0
+        node._x, node._y = 0.80, 0.0                  # 0.45 m from the front edge
+        assert node._dynamic_blocks(math.pi)          # walking into the cart
+        assert not node._dynamic_blocks(0.0)          # walking away is fine
+        node._x, node._y = 0.0, 0.90                  # 0.65 m beside it
+        assert not node._dynamic_blocks(-math.pi / 2)
+        node._cart_yaw = math.pi / 2                  # cart turned: now its end
+        assert node._dynamic_blocks(-math.pi / 2)     # is 0.55 m away
+    finally:
+        node.destroy_node()
+
+
+def test_avoid_turn_stops_after_90_degrees():
+    node = FollowMeBreadcrumbNode()
+    try:
+        node._cmd_pub = Capture()
+        node._mode = 'FOLLOW'
+        user = np.array([3.0, 0.0])                   # in the cart frame
+        node._uwb_distances = np.array([np.linalg.norm(user - a) for a in ANCHORS])
+        node._uwb_last_t = time.monotonic()
+        node._kf_cycles = 100
+        node._scan = scan({d: 0.5 / math.cos(math.radians(d)) for d in range(-60, 61)})
+        # Turning left since the cart faced 0 rad; it now faces 100° and the
+        # wall is still right in front
+        node._cart = (0.0, 0.0, math.radians(100))
+        node._avoiding, node._avoid_dir = True, 1.0
+        node._avoid_yaw0, node._avoid_start_t = 0.0, time.monotonic() - 2.0
+        node._control_loop()
+        assert not node._avoiding
+        assert node._next_avoid == -1.0               # next turn goes the other way
+        assert node._cmd_pub.msg.angular.z == 0.0     # waits instead of turning on
+        assert node._cmd_pub.msg.linear.x == 0.0
+    finally:
+        node.destroy_node()

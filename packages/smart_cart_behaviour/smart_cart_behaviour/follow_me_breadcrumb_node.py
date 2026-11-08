@@ -101,6 +101,10 @@ OBSTACLE_SLOW_DIST = 1.00
 OBSTACLE_STOP_DIST = 0.60
 AVOID_ANG_GAIN     = 1.8
 AVOID_MIN_SEC      = 0.3     # turn at least this long once triggered
+AVOID_MAX_TURN_RAD = math.pi / 2   # never turn further than this in one go:
+                                   # the rear swings out when turning on the
+                                   # spot, and a cart facing backwards has lost
+                                   # the trail; wait again, then try the other way
 BLOCK_WAIT_SEC     = 2.0     # blocked: stand still this long before turning
                              # (a person walking past clears by then; turning
                              # on the spot swings the cart's corners into them)
@@ -189,6 +193,8 @@ class FollowMeBreadcrumbNode(Node):
         self._avoiding      = False
         self._avoid_start_t = 0.0
         self._avoid_dir     = 1.0
+        self._avoid_yaw0    = 0.0           # odom yaw when the turn started
+        self._next_avoid    = None          # side forced for the next turn
         self._blocked_since = None
 
         self.create_subscription(String, '/nav/current_mode', self._mode_cb, 10)
@@ -523,6 +529,14 @@ class FollowMeBreadcrumbNode(Node):
             self._avoiding = False
             self.get_logger().info('[AVOID] Path clear — back on the trail.')
 
+        if self._avoiding:
+            turned = self._cart[2] - self._avoid_yaw0
+            if abs(math.atan2(math.sin(turned), math.cos(turned))) > AVOID_MAX_TURN_RAD:
+                self._avoiding      = False
+                self._blocked_since = time.monotonic()
+                self._next_avoid    = -self._avoid_dir
+                self.get_logger().warn('[AVOID] Turned 90° and still blocked — waiting')
+
         waiting = False
         if self._avoiding:
             linear, angular = 0.0, self._avoid_dir * MAX_ANGULAR_VEL
@@ -539,7 +553,9 @@ class FollowMeBreadcrumbNode(Node):
                 self._blocked_since = None
                 self._avoiding      = True
                 self._avoid_start_t = now
-                self._avoid_dir     = side
+                self._avoid_dir     = self._next_avoid or side
+                self._avoid_yaw0    = self._cart[2]
+                self._next_avoid    = None
                 self.get_logger().warn(
                     f'[AVOID] Obstacle at {min_front:.2f}m — turning '
                     f'{"LEFT" if self._avoid_dir > 0 else "RIGHT"}')
@@ -557,6 +573,8 @@ class FollowMeBreadcrumbNode(Node):
             linear, angular = trail_linear, trail_angular
         if min_front >= OBSTACLE_STOP_DIST:
             self._blocked_since = None
+        if min_front >= OBSTACLE_SLOW_DIST:
+            self._next_avoid = None
 
         # Keep a gap beside the front half (not while turning or waiting):
         # steer away from shelves, but only slow down or stop for people

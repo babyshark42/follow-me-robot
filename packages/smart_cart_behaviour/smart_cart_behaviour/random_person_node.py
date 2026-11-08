@@ -7,7 +7,10 @@ One binary, launched three times with different person_ns values.
 
 Avoidance:
   Static walls/shelves  — directed AABB check (3-ray cone in FORWARD, 1-ray in escape)
-  Dynamic entities       — pure distance check (NO direction check, avoids oscillation)
+  Dynamic entities       — clearance to the cart's footprint (it is 0.70 m long)
+                           or to a person's centre, only when walking towards
+                           them, so someone too close walks away instead of
+                           turning on the spot next to the cart
 
 All poses (own, cart, user, other pedestrians) come from Gazebo ground truth
 (/<name>/ground_truth, world frame).
@@ -60,7 +63,10 @@ FAR_AWAY = (1e6, 1e6)     # entity not heard from yet
 FORWARD_SPEED    = 0.35      # m/s — slow enough to react in time
 TURN_SPEED       = 0.80      # rad/s
 SAFETY_DIST      = 0.80      # m — static obstacle (wall/shelf) clearance
-DYNAMIC_DIST     = 0.85      # m — dynamic entity clearance (pure distance, no direction)
+DYNAMIC_DIST     = 0.85      # m — clearance to another person's centre
+CART_CLEAR_M     = 0.60      # m — clearance to the cart's footprint (edge)
+CART_HALF_X_M    = 0.35      # cart body 0.70 x 0.50 m around base_link
+CART_HALF_Y_M    = 0.25
 CONE_OFFSETS     = [0.0, math.radians(15), math.radians(-15)]
 MIN_TURN_RAD     = math.pi * 2 / 3   # 120°
 MAX_TURN_RAD     = math.pi           # 180°
@@ -95,6 +101,7 @@ class RandomPersonNode(Node):
 
         # Own pose; control waits until the first ground-truth message
         self._x = self._y = self._yaw = None
+        self._cart_yaw = 0.0
 
         # State machine
         self._state          = self._STATE_FORWARD
@@ -114,7 +121,10 @@ class RandomPersonNode(Node):
         self._yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
 
     def _other_cb(self, msg: Odometry, name: str):
-        self._others[name] = (msg.pose.pose.position.x, msg.pose.pose.position.y)
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        self._others[name] = (p.x, p.y)
+        if name == 'smart_cart':
+            self._cart_yaw = math.atan2(2*(q.w*q.z + q.x*q.y), 1 - 2*(q.y*q.y + q.z*q.z))
 
     # ── Geometry helpers ─────────────────────────────────────────────────────
 
@@ -131,10 +141,27 @@ class RandomPersonNode(Node):
                 min_dist = d
         return min_dist
 
-    def _any_dynamic_too_close(self):
-        """Pure distance check — no direction. Avoids oscillation."""
-        for (ex, ey) in self._others.values():
-            if math.hypot(ex - self._x, ey - self._y) < DYNAMIC_DIST:
+    def _cart_nearest(self):
+        """(distance, point) from us to the nearest point of the cart body."""
+        cx, cy = self._others['smart_cart']
+        c, s = math.cos(self._cart_yaw), math.sin(self._cart_yaw)
+        lx = c * (self._x - cx) + s * (self._y - cy)        # us in the cart frame
+        ly = -s * (self._x - cx) + c * (self._y - cy)
+        nx = max(-CART_HALF_X_M, min(lx, CART_HALF_X_M))
+        ny = max(-CART_HALF_Y_M, min(ly, CART_HALF_Y_M))
+        wx, wy = cx + c * nx - s * ny, cy + s * nx + c * ny
+        return math.hypot(lx - nx, ly - ny), (wx, wy)
+
+    def _dynamic_blocks(self, yaw):
+        """Someone is too close and the heading `yaw` goes towards them."""
+        hx, hy = math.cos(yaw), math.sin(yaw)
+        for name, (ex, ey) in self._others.items():
+            if name == 'smart_cart':
+                d, (ex, ey) = self._cart_nearest()
+                limit = CART_CLEAR_M
+            else:
+                d, limit = math.hypot(ex - self._x, ey - self._y), DYNAMIC_DIST
+            if d < limit and (ex - self._x) * hx + (ey - self._y) * hy > 0.0:
                 return True
         return False
 
@@ -149,7 +176,7 @@ class RandomPersonNode(Node):
             dx, dy = math.cos(yaw + off), math.sin(yaw + off)
             if self._nearest_static_dist(self._x, self._y, dx, dy) < SAFETY_DIST:
                 return False
-        return not self._any_dynamic_too_close()
+        return not self._dynamic_blocks(yaw)
 
     # ── State helpers ────────────────────────────────────────────────────────
 
