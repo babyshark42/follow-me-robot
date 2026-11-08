@@ -13,6 +13,11 @@ clear path can never cancel a stop triggered by another.
 If the LiDAR goes silent for longer than SENSOR_TIMEOUT_SEC the cart is
 held (fail-safe). Ultrasonic sensors are optional - stale ones are ignored.
 
+The last command is re-checked every CHECK_PERIOD_SEC, not only when a new
+one arrives: DiffDrive keeps driving with the last /cmd_vel, so a command
+sent once (a key press) would otherwise never be cut when something comes
+close. A command older than CMD_TIMEOUT_SEC is dropped and the cart stops.
+
 Subscribes to : /cmd_vel_raw        Twist
                 /scan               LaserScan
                 /ultrasonic/left    LaserScan
@@ -33,6 +38,8 @@ SLOW_ZONE_M        = 0.80
 CAUTION_ZONE_M     = 1.50
 FRONT_ARC_DEG      = 45.0
 SENSOR_TIMEOUT_SEC = 0.5
+CHECK_PERIOD_SEC   = 0.05
+CMD_TIMEOUT_SEC    = 1.0     # navigation_node repeats its 0 at 2 Hz
 
 
 class ObstacleStopNode(Node):
@@ -54,6 +61,9 @@ class ObstacleStopNode(Node):
                                  self._cmd_cb, 10)
 
         self._cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+
+        self._last_cmd   = None      # (Twist, monotonic time received)
+        self.create_timer(CHECK_PERIOD_SEC, self._recheck)
 
     def _lidar_cb(self, msg: LaserScan):
         arc_rad   = math.radians(FRONT_ARC_DEG)
@@ -93,6 +103,17 @@ class ObstacleStopNode(Node):
                    if now - t <= SENSOR_TIMEOUT_SEC)
 
     def _cmd_cb(self, msg: Twist):
+        self._last_cmd = (msg, time.monotonic())
+        self._apply(msg)
+
+    def _recheck(self, now=None):
+        if self._last_cmd is None:
+            return
+        msg, t = self._last_cmd
+        now = time.monotonic() if now is None else now
+        self._apply(msg if now - t <= CMD_TIMEOUT_SEC else Twist())
+
+    def _apply(self, msg: Twist):
         dist = self._closest_obstacle()
         out  = Twist()
 

@@ -244,3 +244,24 @@ def test_safety_uses_closest_sensor_and_stops_on_stale_lidar():
         assert node._closest_obstacle() == 0.0
     finally:
         node.destroy_node()
+
+
+def test_safety_rechecks_a_command_sent_once():
+    # A key press is sent once and DiffDrive keeps driving with it: the
+    # safety layer has to cut it when something comes close later
+    node = ObstacleStopNode()
+    try:
+        node._cmd_pub = Capture()
+        now = time.monotonic()
+        node._readings = {'lidar': (3.0, now)}
+        node._cmd_cb(Twist(linear=Vector3(x=0.3)))
+        assert node._cmd_pub.msg.linear.x == pytest.approx(0.3)
+        node._readings = {'lidar': (0.3, time.monotonic())}
+        node._recheck()
+        assert node._cmd_pub.msg.linear.x == 0.0
+        # No new command for longer than CMD_TIMEOUT_SEC: stop
+        node._readings = {'lidar': (3.0, time.monotonic())}
+        node._recheck(now=time.monotonic() + 2.0)
+        assert node._cmd_pub.msg.linear.x == 0.0
+    finally:
+        node.destroy_node()

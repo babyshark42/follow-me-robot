@@ -4,9 +4,17 @@
   <a href="docs/media/demo.mp4"><img src="docs/media/demo.webp" width="720" alt="Demo (4x speed)"></a>
 </p>
 
-> 🎬 **[วิดีโอสาธิตความเร็วจริง (docs/media/demo.mp4, 60 วินาที)](docs/media/demo.mp4)** — ภาพด้านบนเร่งความเร็ว 4 เท่า
+> 🎬 **[วิดีโอสาธิตความเร็วจริง (docs/media/demo.mp4, 4 นาที 40 วินาที)](docs/media/demo.mp4)** — ภาพด้านบนเร่งความเร็ว 6 เท่า
 >
-> ในวิดีโอ (กล้องมองจากด้านบน): รถอยู่ในโหมด IDLE จึงไม่ขยับแม้ผู้ใช้จะเดินออกไป → กดปุ่ม 2 (FOLLOW) รถวิ่งตามจนห่างประมาณ 1.2 m แล้วหยุดรอ → ผู้ใช้เลี้ยวซ้ายแล้วเดินเข้าทางเดินระหว่างชั้นวาง รถเลี้ยวตาม → กดปุ่ม 1 (STOP) รถหยุดทันทีขณะที่ผู้ใช้ยังเดินต่อ → กดปุ่ม 2 อีกครั้ง รถวิ่งตามไปจนหยุดที่ระยะ 1.24 m แถบด้านล่างแสดงโหมด ระยะจริงจาก Gazebo และความเร็วที่ส่งให้ล้อ
+> วิดีโอมี 6 ตอน แต่ละตอนเปิด sim ใหม่ กล้องมองจากด้านบน
+> 1. **MANUAL** ขับรถด้วย `cart_teleop_node` แล้วขับเข้าหาผู้ใช้ safety layer ลดความเร็วแล้วหยุดรถเอง
+> 2. **FOLLOW และปุ่มรีโมต** IDLE รถไม่ขยับ → FOLLOW รถตามรอยทาง → STOP รถหยุดทันที → FOLLOW อีกครั้ง รถตามทัน
+> 3. **เลี้ยวกลับรถชิดหัวชั้นวาง** รถวิ่งตามรอยทาง ไม่ตัดมุมเข้าชั้นวาง
+> 4. **คนเดินตัดหน้า** รถชะลอเหลือ 0.3 m/s แล้วตามต่อ
+> 5. **คนยืนขวางหน้ารถ** รถหยุดรอ แล้วกลับไปตามรอยทางเมื่อทางโล่ง
+> 6. **มีคนเดินสุ่มในร้าน** เลี้ยวกลับรถรอบชั้นวางโดยไม่ชนใคร
+>
+> บนจอ: จุดสีส้มคือรอยทาง (breadcrumb) ที่รถกำลังตาม แถบสีแดงคือสิ่งที่รถกำลังทำ (จาก log ของ node) แถบล่างแสดงโหมด ระยะถึงผู้ใช้ (จาก Gazebo) ความเร็วที่ส่งให้ล้อ และสัดส่วนความเร็วที่ safety layer ปล่อยผ่าน
 
 <p align="center">
   <img src="https://img.shields.io/badge/ROS_2-Jazzy-22314E?logo=ros&logoColor=white" alt="ROS 2 Jazzy">
@@ -319,6 +327,8 @@ v ≤ √(2·0.5·(d − 1.1))                              d = ระยะต�
 
 แต่ละเซนเซอร์เก็บค่าของตัวเองแยกกัน ถ้า LiDAR เงียบนานกว่า 0.5 s รถจะหยุดไว้ก่อน ส่วน ultrasonic ที่ข้อมูลเก่าจะไม่ถูกนำมาใช้ คำสั่งจากโหมด FOLLOW และ MANUAL ผ่านชั้นนี้ทั้งคู่
 
+คำสั่งล่าสุดจะถูกตรวจซ้ำทุก 0.05 s ไม่ใช่แค่ตอนมีคำสั่งใหม่ เพราะ `DiffDrive` ใช้คำสั่งล่าสุดไปเรื่อย ๆ คำสั่งที่ส่งมาครั้งเดียว (เช่น กดปุ่มเดินหน้า) จึงต้องถูกตัดได้เมื่อมีของเข้าใกล้ภายหลัง ถ้าไม่มีคำสั่งใหม่เกิน 1 s รถจะหยุด
+
 ### 5.5 โหมดและ watchdog (`navigation_node`)
 
 State machine 4 สถานะ `IDLE / FOLLOW / STOP / MANUAL` เปลี่ยนตามปุ่มรีโมต (MANUAL สั่งจาก `cart_teleop_node`) ส่งโหมดออกทันทีที่เปลี่ยนและซ้ำทุก 0.5 s ใน IDLE และ STOP จะส่งความเร็ว 0 ใน FOLLOW ถ้าไม่ได้ยิน UWB นานกว่า 5 s จะกลับเป็น IDLE เอง
@@ -453,11 +463,12 @@ LiDAR ใช้กรวยด้านหน้า ±40° ตัดจุดท
 | `smart_cart.urdf.xacro` | แรงเสียดทานล้อ μ1 ≠ μ2 โดยไม่บอกทิศ รถเลี้ยวตอนวิ่งไม่ได้ หมุนอยู่กับที่ได้แค่ 55 % ของที่สั่ง odom คลาด 4.5 m ใน 17 s (ข้อ 4.2) | ล้อขับ μ = 1.0 ล้อหลัง μ = 0.02 เท่ากันทุกทิศ |
 | controller | วิ่งตรงเข้าหาผู้ใช้ ตอนผู้ใช้เลี้ยวอ้อมหัวชั้นวาง รถตัดมุมเข้าชั้นวาง | เขียน `follow_me_breadcrumb_node` ใหม่ ตามรอยทางผู้ใช้ ชะลอตามความโค้งและระยะเบรก ชะลอเมื่อมีคนข้างหน้า หยุดรอก่อนหมุนหลบ (ข้อ 5.2–5.3) และใช้เป็นค่าเริ่มต้น |
 | `random_person_node.py` | คิดตำแหน่งตัวเองและคนอื่นจาก odom บวกตำแหน่งเกิดในตาราง แต่ตารางไม่ตรงกับ launch (ตารางบอกรถอยู่ที่ (0, 0) จริงอยู่ที่ (−8, 0)) จึงหลบผิดที่ | ใช้ ground truth ของทุกคน และหลบคนเดินสุ่มด้วยกันเอง |
-| `cart_teleop_node.py` | ส่ง `/cmd_vel` ตรง ไม่ผ่าน safety และชนกับคำสั่งของโหมดอื่น | ส่ง `/cmd_vel_raw` ผ่าน safety และใช้โหมด MANUAL ปุ่ม STOP จากรีโมตยังหยุดรถได้ |
+| `cart_teleop_node.py` | ส่ง `/cmd_vel` ตรง ไม่ผ่าน safety และชนกับคำสั่งของโหมดอื่น | ส่ง `/cmd_vel_raw` ผ่าน safety ซ้ำทุก 0.1 s ระหว่างอยู่ในโหมด MANUAL ปุ่ม STOP จากรีโมตยังหยุดรถได้ |
+| `obstacle_stop_node.py` | ตรวจระยะเฉพาะตอนมีคำสั่งเข้ามา กดเดินหน้าครั้งเดียวรถจะวิ่งชนผู้ใช้ (เจอตอนอัดวิดีโอ) | ตรวจคำสั่งล่าสุดซ้ำทุก 0.05 s และหยุดเมื่อไม่มีคำสั่งใหม่เกิน 1 s |
 | `person_tf_corrector_node.py` | node แก้ TF ของผู้ใช้ ไม่ได้เปิดใน launch | ลบออก ใช้ ground truth แทน |
 | `ros_gz_bridge.yaml` | ไม่มี `/clock` node ที่ตั้ง `use_sim_time` จึงไม่มีนาฬิกา | เพิ่ม `/clock` และ topic ground truth ของทุก model |
 | `start_all.launch.py` | เปิดได้แต่แบบมีหน้าต่าง | เพิ่ม argument `gui`, `follower`, `random_people` |
-| การทดสอบ | ไม่มี | unit test 18 ข้อ ([`test_follow_logic.py`](packages/smart_cart_behaviour/test/test_follow_logic.py)) และสคริปต์ทดสอบใน sim ที่วัดจาก ground truth (ข้อ 6) |
+| การทดสอบ | ไม่มี | unit test 19 ข้อ ([`test_follow_logic.py`](packages/smart_cart_behaviour/test/test_follow_logic.py)) และสคริปต์ทดสอบใน sim ที่วัดจาก ground truth (ข้อ 6) |
 | `package.xml` | ขาด dependency | เพิ่มให้ครบ |
 | ทั้ง repository | มี `__pycache__`, ไฟล์ `* copy.*`, `follow_me_node-1.py` ค้างอยู่ ตำแหน่ง anchor ประกาศซ้ำ 2 ที่ | ลบไฟล์ที่ไม่ใช้ ย้ายตำแหน่ง anchor ไปไว้ที่เดียว |
 | เอกสาร | — | README, วิดีโอ, รูปขนาด และผัง architecture ทำใหม่ทั้งหมดจากโค้ดปัจจุบัน |
@@ -476,10 +487,9 @@ LiDAR ใช้กรวยด้านหน้า ±40° ตัดจุดท
 ## 9. การสร้างวิดีโอ รูป และผังใหม่
 
 ```bash
-# วิดีโอ: terminal 1
-ros2 launch smart_cart_behaviour start_all.launch.py gui:=false
-# terminal 2 (หลังขึ้น READY) ใช้เวลาประมาณ 75 วินาที → docs/media/demo.mp4 และ demo.webp
+# วิดีโอ 6 ตอน เปิด sim เองทีละตอน ใช้เวลาประมาณ 8 นาที → docs/media/demo.mp4 และ demo.webp
 python3 scripts/demo/record_demo.py
+python3 scripts/demo/record_demo.py blocked     # อัดใหม่เฉพาะตอนเดียวแล้วต่อรวมใหม่
 
 # รูปขนาดรถและห้อง (อ่านจาก URDF/SDF) → docs/media/cart_dimensions.png, world_map.png
 python3 docs/figures/make_figures.py
@@ -502,7 +512,7 @@ python3 -m pytest packages/smart_cart_behaviour/test/test_follow_logic.py
 python3 docs/architecture/make_architecture.py
 ```
 
-`record_demo.py` จะ spawn กล้องมุมบน ([`demo_camera.sdf`](scripts/demo/demo_camera.sdf)) ให้ผู้ใช้เดินตาม waypoint ที่กำหนด กดปุ่มโหมดตามจังหวะ แล้วเขียนข้อความทับบนทุกเฟรม ถ้าแก้โค้ด node ต้องแก้รายการ `NODES` ใน `make_architecture.py` ให้ตรงด้วย
+`record_demo.py` จะ spawn กล้องมุมบน ([`demo_camera.sdf`](scripts/demo/demo_camera.sdf)) ให้ผู้ใช้เดินตาม waypoint ที่กำหนด กดปุ่มโหมดตามจังหวะ ตอน MANUAL จะเปิด `cart_teleop_node` ตัวจริงแล้วพิมพ์ปุ่มผ่าน pty ส่วนตอนคนตัดหน้าจะควบคุม `random_person_3` เอง แล้วเขียนข้อความทับบนทุกเฟรม ถ้าแก้โค้ด node ต้องแก้รายการ `NODES` ใน `make_architecture.py` ให้ตรงด้วย
 
 ---
 

@@ -77,6 +77,12 @@ class CartTeleopNode(Node):
         self._pub      = self.create_publisher(Twist, '/cmd_vel_raw', 10)
         self._mode_pub = self.create_publisher(String, '/nav/mode_cmd', 10)
         self._manual_sent = 0
+        self._cmd         = Twist()
+        self._mode        = None
+        self.create_subscription(String, '/nav/current_mode', self._mode_cb, 10)
+        # Repeat the held command while in MANUAL: the safety layer drops a
+        # command after 1 s, and a remote STOP must not be overridden
+        self.create_timer(0.1, self._repeat)
 
         # Stop cart on startup
         self._pub.publish(Twist())
@@ -93,10 +99,20 @@ class CartTeleopNode(Node):
             self._manual_sent += 1
         cprint(f'[CartTeleop] linear={self._linear:.1f}  angular={self._angular:.1f}')
 
+    def _mode_cb(self, msg):
+        if msg.data != 'MANUAL':
+            self._cmd = Twist()
+        self._mode = msg.data
+
+    def _repeat(self):
+        if self._mode == 'MANUAL':
+            self._pub.publish(self._cmd)
+
     def send(self, lx=0.0, az=0.0):
         cmd           = Twist()
         cmd.linear.x  = lx
         cmd.angular.z = az
+        self._cmd     = cmd
         self._pub.publish(cmd)
 
     def process_key(self, key):
