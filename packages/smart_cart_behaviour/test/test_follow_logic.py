@@ -230,6 +230,9 @@ def test_safety_scales_speed(dist, k):
         assert out.linear.x == pytest.approx(0.8 * k)
         # Emergency zone still lets the cart turn away at full rate
         assert out.angular.z == pytest.approx(1.0 if k == 0.0 else k)
+        if k == 0.0:                                  # ... and back away
+            node._cmd_cb(Twist(linear=Vector3(x=-0.3)))
+            assert node._cmd_pub.msg.linear.x == pytest.approx(-0.3)
     finally:
         node.destroy_node()
 

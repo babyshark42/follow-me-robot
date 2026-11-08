@@ -23,6 +23,7 @@ import pty
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import rclpy
@@ -234,6 +235,14 @@ def scene_manual(n):
     teleop = subprocess.Popen(['ros2', 'run', 'smart_cart_behaviour', 'cart_teleop_node'],
                               stdin=slave, stdout=slave, stderr=slave,
                               start_new_session=True)
+
+    def drain():                                 # a full pty blocks its prints
+        try:                                     # and with them its ROS thread
+            while os.read(master, 4096):
+                pass
+        except OSError:
+            pass
+    threading.Thread(target=drain, daemon=True).start()
     n.spin_frames(4.0)                           # node starts and switches to MANUAL
 
     def key(k, label, caption, sec):
@@ -248,6 +257,7 @@ def scene_manual(n):
     key('w', 'W', 'W = forward', 3.0)
     key('d', 'D', 'D = turn right, towards the user', 1.0)
     key('w', 'W', 'W = forward into the user: the safety layer slows, then stops it', 8.0)
+    key('s', 'S', 'S = back away: allowed even this close', 2.5)
     key(' ', 'SPACE', 'SPACE = stop', 2.0)
     key('\x03', 'Ctrl+C', 'Quit teleop: the cart goes back to IDLE', 3.0)
     n.key = ''
@@ -332,7 +342,8 @@ SCENES = {
     'manual': dict(
         title='1  MANUAL', cam=(-7.0, 0.5, 6.0), random_people=False,
         lines=['Drive the cart by keyboard (cart_teleop_node).',
-               'Commands still pass the safety layer: it stops before the user.'],
+               'Commands still pass the safety layer: it stops before the user.',
+               'Backing away is always allowed.'],
         run=scene_manual),
     'follow': dict(
         title='2  FOLLOW and the remote buttons', cam=(-0.5, 0.0, 10.0),

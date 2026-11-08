@@ -2,7 +2,7 @@
 """
 Obstacle Stop Node - Smart Cart
 3-zone speed profile from CW1 Table 12:
-  < 0.40 m  →  Emergency stop  (0% forward speed, turning still allowed)
+  < 0.40 m  →  Emergency stop  (no forward speed; turning and backing away allowed)
   < 0.80 m  →  Slow zone       (50% speed)
   < 1.50 m  →  Caution zone    (80% speed)
   >= 1.50 m →  Normal          (100% speed)
@@ -121,8 +121,9 @@ class ObstacleStopNode(Node):
             self.get_logger().warn(
                 f'EMERGENCY STOP - obstacle at {dist:.2f}m',
                 throttle_duration_sec=1.0)
-            # Block forward motion but allow angular so the cart can
-            # turn away from the obstacle instead of spinning in place
+            # Block forward motion but let the cart turn or back away (the
+            # sensors only look forward)
+            out.linear.x  = min(msg.linear.x, 0.0)
             out.angular.z = msg.angular.z
             self._cmd_pub.publish(out)
             return
