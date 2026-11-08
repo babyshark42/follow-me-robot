@@ -71,6 +71,7 @@ def generate_launch_description():
     gui = LaunchConfiguration('gui')
     follower = LaunchConfiguration('follower')
     random_people = LaunchConfiguration('random_people')
+    person_filter = LaunchConfiguration('person_filter')
 
     return LaunchDescription([
 
@@ -86,6 +87,11 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'random_people', default_value='true',
             description='false = do not spawn the 3 random pedestrians'),
+
+        DeclareLaunchArgument(
+            'person_filter', default_value='rw', choices=['rw', 'cv'],
+            description='breadcrumb follower: Kalman model of the user, '
+                        'rw = random walk, cv = constant velocity'),
 
         LogInfo(msg='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'),
         LogInfo(msg='  Smart Cart Simulation - UWB + LiDAR Follow-Me'),
@@ -199,7 +205,7 @@ def generate_launch_description():
                 executable='follow_me_breadcrumb_node',
                 name='follow_me_breadcrumb_node',
                 output='screen',
-                parameters=[{'use_sim_time': True}],
+                parameters=[{'use_sim_time': True, 'person_filter': person_filter}],
                 condition=IfCondition(EqualsSubstitution(follower, 'breadcrumb')),
             ),
             Node(

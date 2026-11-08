@@ -27,7 +27,8 @@ Differences to follow_me_node
     turns away (people crossing are seen early and are not swept by the
     cart's corners).
   - Speed is limited by the curvature of the trail ahead, and the cart
-    turns away from anything closer than SIDE_KEEP_M beside its front half,
+    turns away from a shelf closer than SIDE_KEEP_M beside its front half
+    (a person there only slows it down or stops it),
     so it does not swing wide in a tight corner and clip the shelf end.
 
 Topics
@@ -57,7 +58,7 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import String, Float32MultiArray
 from visualization_msgs.msg import Marker
-from smart_cart_navigation.uwb_filter_node import ANCHORS, Kalman2D
+from smart_cart_navigation.uwb_filter_node import ANCHORS, Kalman2D, KalmanCV
 
 # ── Following tuning (same targets as follow_me_node) ─────────────────────
 FOLLOW_DIST_M        = 1.0
@@ -78,6 +79,7 @@ KALMAN_WARMUP   = 20      # cycles the cart holds still while the filter settles
 PERSON_Q        = 0.005   # Kalman Q in odom: a walking person moves ~0.03 m
                           # per cycle there (follow_me_node needs 0.05 in the
                           # cart frame because the person swings when it turns)
+PERSON_ACCEL_STD = 1.0    # person_filter:=cv - how fast the walking speed may change
 
 # ── Breadcrumb trail ──────────────────────────────────────────────────────
 CRUMB_SPACING_M = 0.40    # drop a crumb each time the person moves this far
@@ -110,6 +112,7 @@ STATIC_MATCH_M     = 0.15    # a scan this old count (a shelf beside a narrow
                              # aisle would hold the cart at 0.3 m/s all along
                              # it; a person walking at 0.4 m/s moves 0.4 m)
 CLUSTER_GAP_M      = 0.2     # neighbouring hits closer than this are one object
+OCCLUDER_M         = 0.15    # a neighbour beam this much nearer hides an object's end
 PERSON_SIZE_M      = 0.7     # objects smaller than this count as people even
                              # when standing still (someone waiting to cross)
 TRAIL_SIDE_RAD     = 0.1     # carrot this far off-axis decides the turn side
@@ -128,6 +131,11 @@ SIDE_X_RANGE_M     = (0.0, 0.70)   # base_link x: front half + 0.35 m ahead.
                                    # turning away only clears the front half
 SIDE_KEEP_M        = 0.12          # keep at least this gap beside the cart
 SIDE_PUSH_RATE     = 0.8           # rad/s turn-away at zero gap
+SIDE_PERSON_SLOW_M = 0.30          # a person (small or moving) this close beside
+                                   # the cart: v ≤ CAUTION_SPEED, closer than
+                                   # SIDE_KEEP_M: stop. No turning away - the
+                                   # cart cannot move sideways, turning only
+                                   # swings its nose towards someone else
 
 
 def trilaterate(d):
@@ -172,6 +180,8 @@ class FollowMeBreadcrumbNode(Node):
         self._cart          = None          # (x, y, yaw) in odom
         self._scan          = None
         self._scan_history  = deque()       # (t, hits in odom), last ~1 s
+        # rw = random walk (Kalman2D), cv = constant velocity (KalmanCV)
+        self._filter_kind   = self.declare_parameter('person_filter', 'rw').value
         self._kf            = self._new_filter()
         self._kf_cycles     = 0
         self._crumbs        = deque(maxlen=MAX_CRUMBS)
@@ -195,8 +205,9 @@ class FollowMeBreadcrumbNode(Node):
 
         self.get_logger().info('Follow-Me (breadcrumb trail) started.')
 
-    @staticmethod
-    def _new_filter():
+    def _new_filter(self):
+        if self._filter_kind == 'cv':
+            return KalmanCV(dt=0.05, accel_std=PERSON_ACCEL_STD)
         kf = Kalman2D()
         kf.Q = np.eye(2) * PERSON_Q
         return kf
@@ -273,18 +284,40 @@ class FollowMeBreadcrumbNode(Node):
         valid &= np.hypot(hx - person_cart[0], hy - person_cart[1]) > PERSON_MASK_M
         return angles, ranges, hx, hy, valid
 
-    def _side_gaps(self, person_cart):
-        """(left, right) gap between the cart's side and the nearest hit
-        beside its front half."""
+    def _side_gaps(self, person_cart, now=None):
+        """((left, right) gap to shelves, (left, right) gap to people) beside
+        the front half of the cart. People = person-sized or moving objects."""
         if self._scan is None:
-            return math.inf, math.inf
-        _, _, hx, hy, valid = self._hit_points(person_cart)
+            return (math.inf, math.inf), (math.inf, math.inf)
+        _, ranges, hx, hy, valid = self._hit_points(person_cart)
         beside = valid & (hx >= SIDE_X_RANGE_M[0]) & (hx <= SIDE_X_RANGE_M[1])
+        people = beside & (self._small_objects(ranges, hx, hy, valid) |
+                           self._moved(hx, hy, beside, now))
 
         def gap(m):
             return float(np.min(np.abs(hy[m])) - CART_HALF_Y_M) if np.any(m) else math.inf
 
-        return gap(beside & (hy > 0.0)), gap(beside & (hy < 0.0))
+        shelves = beside & ~people
+        return ((gap(shelves & (hy > 0.0)), gap(shelves & (hy < 0.0))),
+                (gap(people & (hy > 0.0)), gap(people & (hy < 0.0))))
+
+    def _moved(self, hx, hy, mask, now=None):
+        """Hits in `mask` more than STATIC_MATCH_M from every hit of the scan
+        STATIC_AGE_SEC ago (all of them while there is no such scan yet)."""
+        moved = np.zeros_like(mask)
+        if not np.any(mask):
+            return moved
+        now = time.monotonic() if now is None else now
+        if (not self._scan_history or
+                now - self._scan_history[0][0] < STATIC_AGE_SEC or
+                len(self._scan_history[0][1]) == 0):
+            moved[mask] = True
+            return moved
+        old  = self._scan_history[0][1]
+        pts  = self._points_to_odom(hx[mask], hy[mask])
+        gaps = np.min(np.linalg.norm(pts[:, None, :] - old[None, :, :], axis=2), axis=1)
+        moved[np.flatnonzero(mask)] = gaps > STATIC_MATCH_M
+        return moved
 
     def _points_to_odom(self, hx, hy):
         cx, cy, cyaw = self._cart
@@ -292,9 +325,12 @@ class FollowMeBreadcrumbNode(Node):
         return np.column_stack((cx + c * hx - s * hy, cy + s * hx + c * hy))
 
     @staticmethod
-    def _small_objects(hx, hy, valid):
+    def _small_objects(ranges, hx, hy, valid):
         """Mask of hits that belong to an object smaller than PERSON_SIZE_M
-        (hits split into objects by gaps between neighbouring beams)."""
+        (hits split into objects by gaps between neighbouring beams). An
+        object cut short by something nearer at either end (the cart's own
+        anchor masts and basket hide most of a shelf beside it) has an
+        unknown size and does not count."""
         small = np.zeros_like(valid)
         idx = np.flatnonzero(valid)
         if len(idx) == 0:
@@ -303,11 +339,20 @@ class FollowMeBreadcrumbNode(Node):
         breaks = ((np.diff(idx) > 2) |
                   (np.linalg.norm(np.diff(pts, axis=0), axis=1) > CLUSTER_GAP_M))
         labels = np.concatenate(([0], np.cumsum(breaks)))
+        n = len(ranges)
         for k in range(labels[-1] + 1):
-            members = labels == k
-            span = pts[members].max(axis=0) - pts[members].min(axis=0)
-            if math.hypot(*span) < PERSON_SIZE_M:
-                small[idx[members]] = True
+            members = idx[labels == k]
+            span = (pts[labels == k].max(axis=0) - pts[labels == k].min(axis=0))
+            if math.hypot(*span) >= PERSON_SIZE_M:
+                continue
+            occluded = False
+            for end, step in ((members[0], -1), (members[-1], 1)):
+                for j in (end + step, end + 2 * step):
+                    r = ranges[j % n]
+                    if np.isfinite(r) and r < ranges[end] - OCCLUDER_M:
+                        occluded = True
+            if not occluded:
+                small[members] = True
         return small
 
     def _caution(self, person_cart, now=None):
@@ -316,7 +361,7 @@ class FollowMeBreadcrumbNode(Node):
         or moving object in the wide zone around it."""
         if self._scan is None:
             return None
-        _, _, hx, hy, valid = self._hit_points(person_cart)
+        _, ranges, hx, hy, valid = self._hit_points(person_cart)
         front = SELF_HALF_X_M - 0.05                  # bumper, base_link x
         zone  = (valid & (hx > front) & (hx < front + CAUTION_AHEAD_M) &
                  (np.abs(hy) < CAUTION_HALF_Y_M))
@@ -324,20 +369,12 @@ class FollowMeBreadcrumbNode(Node):
             return 'corridor'
         if not np.any(zone):
             return None
-        small = zone & self._small_objects(hx, hy, valid)
+        small = zone & self._small_objects(ranges, hx, hy, valid)
         if np.any(small):
             i = int(np.flatnonzero(small)[np.argmin(np.hypot(hx[small], hy[small]))])
             return (f'person-sized at ({hx[i]:.2f},{hy[i]:.2f}), user at '
                     f'({person_cart[0]:.2f},{person_cart[1]:.2f})')
-        now = time.monotonic() if now is None else now
-        if (not self._scan_history or
-                now - self._scan_history[0][0] < STATIC_AGE_SEC or
-                len(self._scan_history[0][1]) == 0):
-            return 'moving'                           # no old scan yet: assume so
-        old  = self._scan_history[0][1]
-        pts  = self._points_to_odom(hx[zone], hy[zone])
-        gaps = np.min(np.linalg.norm(pts[:, None, :] - old[None, :, :], axis=2), axis=1)
-        return 'moving' if np.any(gaps > STATIC_MATCH_M) else None
+        return 'moving' if np.any(self._moved(hx, hy, zone, now)) else None
 
     def _obstacle_sectors(self, person_cart):
         """(min_front, min_left, min_right) without self hits and the person."""
@@ -521,9 +558,21 @@ class FollowMeBreadcrumbNode(Node):
         if min_front >= OBSTACLE_STOP_DIST:
             self._blocked_since = None
 
-        # Keep a gap beside the front half (not while turning or waiting)
+        # Keep a gap beside the front half (not while turning or waiting):
+        # steer away from shelves, but only slow down or stop for people
         if not self._avoiding and not waiting:
-            gap_left, gap_right = self._side_gaps(person_cart)
+            (gap_left, gap_right), people = self._side_gaps(person_cart)
+            person_gap = min(people)
+            if person_gap < SIDE_KEEP_M:
+                linear, angular = 0.0, 0.0
+                self.get_logger().warn(
+                    f'[SIDE] person {person_gap:.2f}m beside — stopping',
+                    throttle_duration_sec=0.5)
+            elif person_gap < SIDE_PERSON_SLOW_M:
+                linear = min(linear, CAUTION_SPEED)
+                self.get_logger().warn(
+                    f'[SIDE] person {person_gap:.2f}m beside — slowing',
+                    throttle_duration_sec=0.5)
             for gap, away in ((gap_left, -1.0), (gap_right, 1.0)):
                 if gap < SIDE_KEEP_M:
                     push     = (SIDE_KEEP_M - max(gap, 0.0)) / SIDE_KEEP_M

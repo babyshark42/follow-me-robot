@@ -9,6 +9,7 @@ follow_me_breadcrumb_node (follower:=breadcrumb, along the person's trail).
     python3 scripts/experiments/compare_followers.py breadcrumb         # one
     python3 scripts/experiments/compare_followers.py --no-random        # no pedestrians
     python3 scripts/experiments/compare_followers.py --route tight --dropout 3   # UWB lost 3 s
+    python3 scripts/experiments/compare_followers.py --filter cv breadcrumb     # constant-velocity Kalman
 
 Each run starts its own headless simulation (start_all.launch.py
 gui:=false follower:=...). Routes (person waypoints, world frame):
@@ -205,14 +206,15 @@ def stop_node(name):
             os.kill(int(pid), signal.SIGINT)
 
 
-def start_sim(log, follower='breadcrumb', random_people=True):
+def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw'):
     # A gz server left over from an earlier run shares the topics and the new
     # one never publishes; clear it first
     subprocess.run(['pkill', '-9', '-f', 'gz sim -r'], check=False)
     time.sleep(1)
     proc = subprocess.Popen(
         ['ros2', 'launch', 'smart_cart_behaviour', 'start_all.launch.py', 'gui:=false',
-         f'follower:={follower}', f'random_people:={str(random_people).lower()}'],
+         f'follower:={follower}', f'random_people:={str(random_people).lower()}',
+         f'person_filter:={person_filter}'],
         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -223,11 +225,11 @@ def start_sim(log, follower='breadcrumb', random_people=True):
     raise RuntimeError('simulation did not become READY')
 
 
-def run(follower, route, random_people=True, dropout=0.0):
+def run(follower, route, random_people=True, dropout=0.0, person_filter='rw'):
     dropout_sec = dropout
     os.makedirs(LOG_DIR, exist_ok=True)
     sim_log = open(os.path.join(LOG_DIR, f'{follower}_{route}_sim.log'), 'w')
-    sim = start_sim(sim_log, follower, random_people)
+    sim = start_sim(sim_log, follower, random_people, person_filter)
     time.sleep(3)
     waypoints = ROUTES[route]
     if route == 'crossing':
@@ -330,7 +332,7 @@ def run(follower, route, random_people=True, dropout=0.0):
               f'{v:.2f} m/s, pedestrian at {bearing:+.0f}° from the cart heading', flush=True)
     return dict(
         follower=follower, route=route, trace=trace, peds=peds,
-        random_people=random_people, dropout=dropout_sec,
+        random_people=random_people, dropout=dropout_sec, person_filter=person_filter,
         min_ped=min(ped_dists, default=math.inf),
         min_user=min(person_gap(c, p) for _, c, p in trace),
         reached=wp == len(waypoints) and final <= REACHED_M,
@@ -388,6 +390,8 @@ def plot(results):
         out = out.replace('.png', '_norandom.png')
     if results[0]['dropout']:
         out = out.replace('.png', '_dropout.png')
+    if results[0]['person_filter'] != 'rw':
+        out = out.replace('.png', f"_{results[0]['person_filter']}.png")
     fig.savefig(out, dpi=130)
     return out
 
@@ -401,13 +405,18 @@ def main():
         del args[i:i + 2]
     random_people = '--no-random' not in args
     args = [a for a in args if a != '--no-random']
+    person_filter = 'rw'
+    if '--filter' in args:
+        i = args.index('--filter')
+        person_filter = args[i + 1]
+        del args[i:i + 2]
     dropout = 0.0
     if '--dropout' in args:
         i = args.index('--dropout')
         dropout = float(args[i + 1])
         del args[i:i + 2]
     followers = args or ['direct', 'breadcrumb']
-    results = [run(f, route, random_people, dropout) for f in followers]
+    results = [run(f, route, random_people, dropout, person_filter) for f in followers]
     print(f"{'follower':<11} {'reached':>7} {'min gap':>8} {'touch s':>8} "
           f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped gap':>8} {'user gap':>9}")
     for r in results:

@@ -17,7 +17,7 @@ from smart_cart_behaviour.follow_me_breadcrumb_node import (
     FollowMeBreadcrumbNode, path_length, point_along, trilaterate)
 from smart_cart_behaviour.follow_me_node import FollowMeNode
 from smart_cart_behaviour.obstacle_stop_node import ObstacleStopNode
-from smart_cart_navigation.uwb_filter_node import ANCHORS, Kalman2D
+from smart_cart_navigation.uwb_filter_node import ANCHORS, Kalman2D, KalmanCV
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -58,6 +58,18 @@ def test_kalman_converges_to_constant_position():
 
 
 # ── Trail helpers ────────────────────────────────────────────────────────
+
+def test_constant_velocity_kalman_lags_less_than_random_walk():
+    # Person walking 0.6 m/s along x, no noise, 20 Hz for 4 s
+    rw, cv = Kalman2D(), KalmanCV(dt=0.05, accel_std=1.0)
+    rw.Q = np.eye(2) * 0.005
+    for k in range(80):
+        z = (0.6 * 0.05 * k, 1.0)
+        p_rw, p_cv = rw.update(z), cv.update(z)
+    assert z[0] - p_rw[0] > 0.15          # random walk trails the person
+    assert abs(z[0] - p_cv[0]) < 0.03     # constant velocity keeps up
+    assert p_cv[1] == pytest.approx(1.0, abs=0.01)
+
 
 def test_point_along_and_length():
     path = [(0, 0), (1, 0), (1, 1)]
@@ -145,20 +157,32 @@ def test_breadcrumb_front_is_a_corridor():
         node.destroy_node()
 
 
-def test_breadcrumb_side_gap_front_half_only():
+def test_breadcrumb_side_gap_shelves_and_people():
     node = FollowMeBreadcrumbNode()
     try:
         def hit(x, y):                                # base_link point -> beam
             ang = math.degrees(math.atan2(y, x - 0.25))
             return {round(ang): math.hypot(x - 0.25, y)}
-        # Shelf end 0.36 m left of centre beside the front half -> gap 0.07 m
-        node._scan = scan(hit(0.30, 0.36))
-        left, right = node._side_gaps((5.0, 0.0))
+
+        # Shelf face 0.36 m left of centre along the whole cart -> gap 0.07 m
+        shelf = scan({d: 0.36 / math.sin(math.radians(d)) for d in range(10, 171)})
+        node._cart = (0.0, 0.0, 0.0)
+        node._scan = shelf
+        for t in (0.0, 0.25, 0.5, 0.75, 1.0):         # seen there for a second
+            node._remember_scan(t)
+        (left, right), people = node._side_gaps((5.0, 0.0), now=1.0)
         assert left == pytest.approx(0.07, abs=0.02)
-        assert right == math.inf
-        # Same distance beside the rear half is ignored (turning cannot help)
+        assert right == math.inf and people == (math.inf, math.inf)
+
+        # A person-sized object there is not a shelf: the cart must not steer
+        node._scan = scan(hit(0.30, 0.36))
+        shelves, (p_left, p_right) = node._side_gaps((5.0, 0.0), now=1.0)
+        assert shelves == (math.inf, math.inf)
+        assert p_left == pytest.approx(0.07, abs=0.02) and p_right == math.inf
+
+        # Beside the rear half is ignored (turning cannot help there)
         node._scan = scan(hit(-0.30, 0.36))
-        assert node._side_gaps((5.0, 0.0)) == (math.inf, math.inf)
+        assert node._side_gaps((5.0, 0.0), now=1.0) == ((math.inf,) * 2, (math.inf,) * 2)
     finally:
         node.destroy_node()
 
@@ -266,5 +290,19 @@ def test_safety_rechecks_a_command_sent_once():
         node._readings = {'lidar': (3.0, time.monotonic())}
         node._recheck(now=time.monotonic() + 2.0)
         assert node._cmd_pub.msg.linear.x == 0.0
+    finally:
+        node.destroy_node()
+
+
+def test_object_cut_short_by_a_nearer_one_is_not_person_sized():
+    # A shelf seen only between the cart's own anchor masts looks short
+    seg = {d: 0.5 for d in range(60, 80)}             # ~0.17 m of shelf
+    node = FollowMeBreadcrumbNode()
+    try:
+        for hits, small in ((seg, True), ({**seg, 80: 0.25}, False)):
+            node._scan = scan(hits)
+            _, ranges, hx, hy, valid = node._hit_points((5.0, 0.0))
+            mask = node._small_objects(ranges, hx, hy, valid)
+            assert bool(mask[valid & (ranges > 0.4)].all()) is small
     finally:
         node.destroy_node()

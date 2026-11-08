@@ -44,3 +44,34 @@ class Kalman2D:
         self.P = (np.eye(2) - K @ self.H) @ P_pred
 
         return self.x.flatten()
+
+
+class KalmanCV:
+    """Constant-velocity Kalman filter: state [x, y, vx, vy].
+
+    Kalman2D assumes the person stays put between updates (random walk), so
+    its estimate trails a walking person (~0.23 m at 0.6 m/s with Q = 0.005).
+    Here the person keeps their velocity and accel_std says how quickly it
+    may change; offline at 20 Hz the lag drops to ~0.08 m with similar noise
+    while standing.
+    """
+
+    def __init__(self, dt=0.05, accel_std=1.0, r=0.3):
+        self.F = np.eye(4)
+        self.F[0, 2] = self.F[1, 3] = dt
+        g = np.array([[dt * dt / 2, 0], [0, dt * dt / 2], [dt, 0], [0, dt]])
+        self.Q = g @ g.T * accel_std ** 2
+        self.H = np.hstack((np.eye(2), np.zeros((2, 2))))
+        self.R = np.eye(2) * r
+        self.x = np.zeros((4, 1))
+        self.P = np.diag([1000.0, 1000.0, 1.0, 1.0])
+
+    def update(self, z):
+        z = np.array(z, dtype=float).reshape(2, 1)
+        x = self.F @ self.x
+        P = self.F @ self.P @ self.F.T + self.Q
+        S = self.H @ P @ self.H.T + self.R
+        K = P @ self.H.T @ np.linalg.inv(S)
+        self.x = x + K @ (z - self.H @ x)
+        self.P = (np.eye(4) - K @ self.H) @ P
+        return self.x[:2].flatten()
