@@ -48,6 +48,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String, Int32
+from std_srvs.srv import Trigger
 
 
 # ── Speed settings ─────────────────────────────────────────────────────────
@@ -156,7 +157,9 @@ class TeleopPersonNode(Node):
         self._cmd_pub   = self.create_publisher(Twist,  '/person/cmd_vel',    10)
         self._btn_pub   = self.create_publisher(String, '/remote/button',     10)
         self._btn_i_pub = self.create_publisher(Int32,  '/remote/button_int', 10)
-        self._nav_pub   = self.create_publisher(String, '/nav/mode_cmd',      10)
+        # Remote buttons call navigation_node's mode services
+        self._mode_srv  = {mode: self.create_client(Trigger, f'/nav/set_{mode.lower()}')
+                           for _, _, mode in REMOTE_BUTTONS.values()}
 
         self.create_subscription(Odometry, '/person/odom', self._odom_cb, 10)
 
@@ -280,6 +283,12 @@ class TeleopPersonNode(Node):
             return None
         return cmd
 
+    def _mode_reply(self, number, mode, future):
+        res = future.result()
+        if res is not None and res.success:
+            self._current_mode = mode
+        cprint(f'[REMOTE] Button {number} -> {res.message if res else "no reply"}')
+
     def process_key(self, key: str):
 
         # Remote buttons — single press
@@ -287,12 +296,14 @@ class TeleopPersonNode(Node):
             label, number, nav_mode = REMOTE_BUTTONS[key]
             btn_msg   = String(); btn_msg.data   = label
             btn_i_msg = Int32();  btn_i_msg.data = number
-            nav_msg   = String(); nav_msg.data   = nav_mode
             self._btn_pub.publish(btn_msg)
             self._btn_i_pub.publish(btn_i_msg)
-            self._nav_pub.publish(nav_msg)
-            self._current_mode = nav_mode
-            cprint(f'[REMOTE] Button {number} pressed -> {label}')
+            client = self._mode_srv[nav_mode]
+            if not client.service_is_ready():
+                cprint(f'[REMOTE] Button {number} ({label}): navigation_node not reachable')
+                return
+            client.call_async(Trigger.Request()).add_done_callback(
+                lambda f, n=number, m=nav_mode: self._mode_reply(n, m, f))
             return
 
         # Speed adjust — single press

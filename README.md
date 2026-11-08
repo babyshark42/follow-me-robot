@@ -143,10 +143,11 @@ ros2 run smart_cart_behaviour teleop_person_node
 | `STOP` | หยุดนิ่งจนกว่าจะกดปุ่ม 2 อีกครั้ง |
 | `MANUAL` | ขับรถเองด้วย `cart_teleop_node` (ดูด้านล่าง) |
 
-สั่งโหมดโดยไม่ใช้ teleop ก็ได้
+ปุ่มรีโมตเรียก ROS service ของ `navigation_node` (`std_srvs/srv/Trigger`) ตัวละโหมด คือ `/nav/set_idle`, `/nav/set_follow`, `/nav/set_stop`, `/nav/set_manual` คำตอบบอกว่าเปลี่ยนโหมดได้หรือไม่ เช่น FOLLOW จะถูกปฏิเสธถ้ายังไม่ได้ยินสัญญาณ UWB สั่งเองจาก terminal ก็ได้
 
 ```bash
-ros2 topic pub --once /nav/mode_cmd std_msgs/msg/String "{data: FOLLOW}"
+ros2 service call /nav/set_follow std_srvs/srv/Trigger
+# response: success=True, message='mode=FOLLOW'
 ```
 
 ดูสถานะ
@@ -412,6 +413,20 @@ v ≤ √(2·0.5·(d − 1.1))                              d = ระยะต�
 
 รูปบนเป็นความเร็วเดินหน้าเมื่อเดินทางตรง (L = d) ไกลกว่า 2.33 m วิ่งเต็ม 0.8 m/s ที่ 2.0 m ได้ 0.6 m/s ที่ 1.6 m ได้ 0.36 m/s และหยุดเมื่อต่ำกว่า 1.2 m ถ้ารอยทางยาวกว่าระยะตรงมาก (เช่น หลังเลี้ยวโค้ง) กฎ P จะขอความเร็วสูงขึ้น แต่เส้นจำกัดระยะเบรก (เส้นประสีฟ้า) จะยังคุมไว้
 
+**ค่า gain ทั้งหมด** (ค่าคงที่ใน [`follow_me_breadcrumb_node.py`](packages/smart_cart_behaviour/smart_cart_behaviour/follow_me_breadcrumb_node.py) ยกเว้นแถวสุดท้าย)
+
+| Gain | ค่า | ใช้ใน | หมายความว่า |
+|---|---|---|---|
+| `KP_LINEAR` | 0.6 1/s | v = 0.6·(L − 1.0) | ห่างเกินเป้า 1 m สั่งเร็วขึ้น 0.6 m/s (สูงสุด 0.8 m/s) |
+| `KP_HEADING` | 1.5 1/s | ω = 1.5·α | carrot เยื้อง 0.38 rad (22°) สั่งเลี้ยว 0.57 rad/s (สูงสุด 1.2 rad/s) หันตรงในเวลาคงที่ 1/1.5 ≈ 0.67 s |
+| `CURVE_RATE` | 0.8 rad/s | v ≤ 0.8/κ | ความเร็วเลี้ยวที่ใช้ตามความโค้งได้สูงสุด เหลือ 0.4 จาก 1.2 rad/s ไว้แก้ความคลาด |
+| `STOP_DECEL` | 0.5 m/s² | v ≤ √(2·0.5·(d − 1.1)) | ความหน่วงที่ยอมให้ตอนเบรก ครึ่งหนึ่งของที่ `DiffDrive` ทำได้ (1.0 m/s²) |
+| `AVOID_ANG_GAIN` | 1.8 rad/s | ω′ = (1 − λ)ω + 1.8λs | ความเร็วเลี้ยวหลบเมื่อของอยู่ห่าง 0.6 m (λ = 1) |
+| `SIDE_PUSH_RATE` | 0.8 rad/s | ω += 0.8·push | ความเร็วเลี้ยวออกจากชั้นวางเมื่อชิดข้างรถ (push = 1) |
+| `follow_me_node` (direct) | 0.6 1/s | ω = 0.6·θ | gain เลี้ยวของแบบวิ่งตรงเข้าหาผู้ใช้ ([ข้อ 5.6](#56-แบบเดิม-วิ่งตรงเข้าหาผู้ใช้-followerdirect)) |
+
+ค่า gain เลือกให้ไวพอที่จะตามคนเดิน 0.6 m/s ทัน แต่ไม่ชนเพดานความเร็วตลอดเวลา และทดสอบใน sim (ข้อ 6) ไม่ได้ผ่านการ optimize
+
 - **พจน์ `cos α`**: รถเดินหน้าเต็มที่เมื่อ carrot อยู่ตรงหน้า และหมุนอยู่กับที่เมื่อ carrot อยู่ด้านข้างหรือด้านหลัง
 - **จำกัดตามความโค้ง**: ชะลอก่อนเข้าโค้ง ให้ v·κ ไม่เกิน 0.8 rad/s เหลือ ω อีก 0.4 rad/s ไว้แก้ความคลาด
 - **จำกัดตามระยะเบรก**: รอยทางอาจยาวกว่าระยะตรงหลังผ่านโค้ง ถ้าใช้ `L` อย่างเดียวรถจะวิ่งเร็วเข้าหาผู้ใช้ เงื่อนไขนี้ทำให้รถเบรกที่ 0.5 m/s² ไปหยุดที่ 1.1 m ได้เสมอ (`DiffDrive` เบรกได้ 1.0 m/s²)
@@ -476,7 +491,7 @@ v' = (1 − λ)·v
 
 ### 5.5 โหมดและ watchdog (`navigation_node`)
 
-State machine 4 สถานะ `IDLE / FOLLOW / STOP / MANUAL` เปลี่ยนตามปุ่มรีโมต (MANUAL สั่งจาก `cart_teleop_node`) ส่งโหมดออกทันทีที่เปลี่ยนและซ้ำทุก 0.5 s ใน IDLE และ STOP จะส่งความเร็ว 0 ใน FOLLOW ถ้าไม่ได้ยิน UWB นานกว่า 5 s จะกลับเป็น IDLE เอง
+State machine 4 สถานะ `IDLE / FOLLOW / STOP / MANUAL` เปลี่ยนผ่าน service `/nav/set_<mode>` ที่ปุ่มรีโมตเรียก (MANUAL เรียกจาก `cart_teleop_node` ตอนเริ่ม และ IDLE ตอนออก) FOLLOW จะถูกปฏิเสธถ้าไม่ได้ยิน UWB ในช่วง 1 s ล่าสุด ส่งโหมดออกทาง `/nav/current_mode` ทันทีที่เปลี่ยนและซ้ำทุก 0.5 s ใน IDLE และ STOP จะส่งความเร็ว 0 ใน FOLLOW ถ้าไม่ได้ยิน UWB นานกว่า 5 s จะกลับเป็น IDLE เอง
 
 ### 5.6 แบบเดิม: วิ่งตรงเข้าหาผู้ใช้ (`follower:=direct`)
 
@@ -570,7 +585,12 @@ LiDAR ใช้กรวยด้านหน้า ±40° ตัดจุดท
 
 *รูป: node ทั้งหมดของระบบ กล่องเส้นทึบคือ node ที่เขียนเอง กล่องเส้นประคือ node สำเร็จรูปหรือใช้ทดสอบ กล่องพื้นเทาคือ node ที่มีเฉพาะใน sim แถบล่างคือ Gazebo กับ `ros_gz_bridge` เส้นเขียวคือ topic วิ่งจากผู้ส่ง (จุด) ไปผู้รับ (หัวลูกศร) กล่องเหลืองบอกว่าแต่ละโหมดใครเป็นคนส่งคำสั่งให้รถ*
 
-ผังนี้สร้างจากรายการ publisher/subscriber ในโค้ด ([PDF ขนาด A4](Presentation/Smart_Cart_Architecture_A4.pdf), เปิดแก้ใน [ROS2 Diagrammer](https://pboon09.github.io/ros2_diagrammer/) ได้ด้วยไฟล์ [`architecture.rosdiag.json`](docs/architecture/architecture.rosdiag.json)) ระบบนี้ไม่มี service หรือ action ทุกอย่างคุยกันผ่าน topic
+ผังนี้สร้างจากรายการ publisher/subscriber ในโค้ด ([PDF ขนาด A4](Presentation/Smart_Cart_Architecture_A4.pdf), เปิดแก้ใน [ROS2 Diagrammer](https://pboon09.github.io/ros2_diagrammer/) ได้ด้วยไฟล์ [`architecture.rosdiag.json`](docs/architecture/architecture.rosdiag.json)) เส้นเขียวคือ topic เส้นประน้ำเงินคือ service
+
+**topic, service, action ใช้ตรงไหน**
+- **topic:** ข้อมูลที่ไหลต่อเนื่อง ได้แก่ UWB 20 Hz, LiDAR 10 Hz, คำสั่งความเร็ว 20 Hz, pose และสถานะโหมด
+- **service:** การเปลี่ยนโหมด เป็นคำสั่งสั้น ๆ ที่ผู้สั่งควรรู้ทันทีว่าสำเร็จไหม (`std_srvs/srv/Trigger` ตัวละโหมด) เดิมใช้ topic `/nav/mode_cmd` ซึ่งถ้าส่งก่อน node จะเจอกัน คำสั่งจะหายไปเงียบ ๆ และไม่รู้ว่าถูกปฏิเสธหรือเปล่า
+- **action:** ไม่มี action ใช้กับงานที่ใช้เวลาและมีจุดจบ เช่น "ไปที่ชั้นวาง A" ระบบนี้ไม่มีแผนที่และ navigation จึงไม่มีงานแบบนั้น การตามผู้ใช้ทำไปเรื่อย ๆ ไม่มีจุดจบ
 
 ### Packages
 
@@ -594,12 +614,17 @@ LiDAR ใช้กรวยด้านหน้า ±40° ตัดจุดท
 | `random_person_node` ×3 | คนเดินสุ่ม หลบผนัง ชั้นวาง รถ ผู้ใช้ และกันเอง |
 | `cart_teleop_node` | ขับรถเองในโหมด MANUAL ผ่าน safety ไม่ได้เปิดใน launch |
 
+### Services
+
+| Service | Type | Client → Server |
+|---|---|---|
+| `/nav/set_idle`, `/nav/set_follow`, `/nav/set_stop` | `std_srvs/srv/Trigger` | teleop_person_node (ปุ่ม 3, 2, 1) → navigation_node |
+| `/nav/set_manual`, `/nav/set_idle` | `std_srvs/srv/Trigger` | cart_teleop_node (ตอนเริ่ม, ตอนออก) → navigation_node |
+
 ### Topics
 
 | Topic | Type | ผู้ส่ง → ผู้รับ |
 |---|---|---|
-| `/nav/mode_cmd` | `std_msgs/msg/String` | teleop_person_node → navigation_node |
-| `/nav/mode_cmd` (MANUAL/IDLE) | `std_msgs/msg/String` | cart_teleop_node → navigation_node |
 | `/nav/current_mode` | `std_msgs/msg/String` | navigation_node → follow node |
 | `/nav/status` | `std_msgs/msg/String` | navigation_node → ผู้ใช้ |
 | `/uwb/distances` | `std_msgs/msg/Float32MultiArray` | uwb_simulator_node → follow node, navigation_node |
@@ -633,12 +658,13 @@ LiDAR ใช้กรวยด้านหน้า ±40° ตัดจุดท
 | `smart_cart.urdf.xacro` | แรงเสียดทานล้อ μ1 ≠ μ2 โดยไม่บอกทิศ รถเลี้ยวตอนวิ่งไม่ได้ หมุนอยู่กับที่ได้แค่ 55 % ของที่สั่ง odom คลาด 4.5 m ใน 17 s (ข้อ 4.2) | ล้อขับ μ = 1.0 ล้อหลัง μ = 0.02 เท่ากันทุกทิศ |
 | controller | วิ่งตรงเข้าหาผู้ใช้ ตอนผู้ใช้เลี้ยวอ้อมหัวชั้นวาง รถตัดมุมเข้าชั้นวาง | เขียน `follow_me_breadcrumb_node` ใหม่ ตามรอยทางผู้ใช้ ชะลอตามความโค้งและระยะเบรก ชะลอเมื่อมีคนข้างหน้า หยุดรอก่อนหมุนหลบ (ข้อ 5.2–5.3) และใช้เป็นค่าเริ่มต้น |
 | `random_person_node.py` | คิดตำแหน่งตัวเองและคนอื่นจาก odom บวกตำแหน่งเกิดในตาราง แต่ตารางไม่ตรงกับ launch (ตารางบอกรถอยู่ที่ (0, 0) จริงอยู่ที่ (−8, 0)) จึงหลบผิดที่ และวัดระยะถึงกลางรถโดยไม่ดูทิศ พอเข้าใกล้แล้วจะยืนหมุนอยู่ข้างรถ | ใช้ ground truth ของทุกคน หลบคนเดินสุ่มด้วยกันเอง วัดระยะถึงขอบรถ และนับว่าถูกบังเฉพาะตอนเดินเข้าหา |
+| การสั่งโหมด | ปุ่มรีโมตส่งผ่าน topic `/nav/mode_cmd` ส่งครั้งแรกก่อน node เจอกันแล้วหายเงียบ และไม่มีทางรู้ว่าสำเร็จไหม | เปลี่ยนเป็น service `/nav/set_<mode>` (`std_srvs/srv/Trigger`) ตอบว่าสำเร็จหรือไม่ และปฏิเสธ FOLLOW ถ้าไม่ได้ยิน UWB |
 | `cart_teleop_node.py` | ส่ง `/cmd_vel` ตรง ไม่ผ่าน safety และชนกับคำสั่งของโหมดอื่น | ส่ง `/cmd_vel_raw` ผ่าน safety ซ้ำทุก 0.1 s ระหว่างอยู่ในโหมด MANUAL ปุ่ม STOP จากรีโมตยังหยุดรถได้ |
 | `obstacle_stop_node.py` | ตรวจระยะเฉพาะตอนมีคำสั่งเข้ามา กดเดินหน้าครั้งเดียวรถจะวิ่งชนผู้ใช้ (เจอตอนอัดวิดีโอ) และเมื่อใกล้ของกว่า 0.4 m ถอยหลังก็ไม่ได้ | ตรวจคำสั่งล่าสุดซ้ำทุก 0.05 s หยุดเมื่อไม่มีคำสั่งใหม่เกิน 1 s และให้ถอยหลังได้เสมอ |
 | `person_tf_corrector_node.py` | node แก้ TF ของผู้ใช้ ไม่ได้เปิดใน launch | ลบออก ใช้ ground truth แทน |
 | `ros_gz_bridge.yaml` | ไม่มี `/clock` node ที่ตั้ง `use_sim_time` จึงไม่มีนาฬิกา | เพิ่ม `/clock` และ topic ground truth ของทุก model |
 | `start_all.launch.py` | เปิดได้แต่แบบมีหน้าต่าง | เพิ่ม argument `gui`, `follower`, `random_people` |
-| การทดสอบ | ไม่มี | unit test 24 ข้อ ([`test_follow_logic.py`](packages/smart_cart_behaviour/test/test_follow_logic.py)) และสคริปต์ทดสอบใน sim ที่วัดจาก ground truth (ข้อ 6) |
+| การทดสอบ | ไม่มี | unit test 25 ข้อ ([`test_follow_logic.py`](packages/smart_cart_behaviour/test/test_follow_logic.py)) และสคริปต์ทดสอบใน sim ที่วัดจาก ground truth (ข้อ 6) |
 | `package.xml` | ขาด dependency | เพิ่มให้ครบ |
 | ทั้ง repository | มี `__pycache__`, ไฟล์ `* copy.*`, `follow_me_node-1.py` ค้างอยู่ ตำแหน่ง anchor ประกาศซ้ำ 2 ที่ | ลบไฟล์ที่ไม่ใช้ ย้ายตำแหน่ง anchor ไปไว้ที่เดียว |
 | เอกสาร | — | README, วิดีโอ, รูปขนาด และผัง architecture ทำใหม่ทั้งหมดจากโค้ดปัจจุบัน |

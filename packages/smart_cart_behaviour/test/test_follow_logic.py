@@ -384,3 +384,21 @@ def test_slow_zone_does_not_spin_on_the_spot():
                 assert node._cmd_pub.msg.angular.z > 0.5
         finally:
             node.destroy_node()
+
+
+def test_mode_services_refuse_follow_without_uwb():
+    from std_srvs.srv import Trigger
+    from smart_cart_navigation.navigation_node import NavigationNode
+    node = NavigationNode()
+    try:
+        now = node.get_clock().now().nanoseconds / 1e9
+        node._last_target_sec = now - 5.0             # tag not heard for 5 s
+        res = node._set_mode_srv('FOLLOW', Trigger.Response())
+        assert not res.success and node._mode == 'IDLE'
+        node._last_target_sec = now                   # tag heard just now
+        res = node._set_mode_srv('FOLLOW', Trigger.Response())
+        assert res.success and node._mode == 'FOLLOW'
+        res = node._set_mode_srv('STOP', Trigger.Response())
+        assert res.success and res.message == 'mode=STOP'
+    finally:
+        node.destroy_node()

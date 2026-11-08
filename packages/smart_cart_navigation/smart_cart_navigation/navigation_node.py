@@ -14,17 +14,24 @@ Modes
   STOP    Remote button 1. Cart locked until button 2 pressed.
   MANUAL  cart_teleop_node drives the cart (via /cmd_vel_raw → safety).
 
-Remote buttons (from teleop_person_node)
------------------------------------------
-  1 → STOP
-  2 → FOLLOW
-  3 → IDLE
+Remote buttons (teleop_person_node) call the mode services
+-----------------------------------------------------------
+  1 → /nav/set_stop
+  2 → /nav/set_follow
+  3 → /nav/set_idle
+  cart_teleop_node → /nav/set_manual at start, /nav/set_idle on exit
+
+Services (std_srvs/Trigger: success + message)
+----------------------------------------------
+  /nav/set_idle, /nav/set_follow, /nav/set_stop, /nav/set_manual
+  FOLLOW is refused while the UWB tag is not heard (nothing to follow).
+  A service tells the caller at once whether the mode changed; with the
+  old /nav/mode_cmd topic a press sent before discovery was lost silently.
 
 Topics
 ------
   Sub: /uwb/distances     Float32MultiArray - UWB tag seen = target visible
   Sub: /odom              Odometry   - track cart distance
-  Sub: /nav/mode_cmd      String     - remote button commands
   Pub: /nav/current_mode  String     - current mode (2 Hz + on every change)
   Pub: /nav/status        String     - human-readable status (2 Hz)
   Pub: /cmd_vel_raw       Twist      - zero velocity in STOP/IDLE
@@ -36,6 +43,7 @@ import rclpy.clock
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Twist
+from std_srvs.srv import Trigger
 from std_msgs.msg import String, Float32MultiArray
 
 
@@ -76,13 +84,18 @@ class NavigationNode(Node):
 
         # ── Subscriptions ────────────────────────────────────────────────
         self.create_subscription(Odometry,  '/odom',         self._odom_cb,     10)
-        self.create_subscription(String,    '/nav/mode_cmd', self._mode_cmd_cb, 10)
         self.create_subscription(Float32MultiArray, '/uwb/distances', self._uwb_nav_cb, 10)
 
         # ── Publishers ───────────────────────────────────────────────────
         self._mode_pub   = self.create_publisher(String, '/nav/current_mode', 10)
         self._status_pub = self.create_publisher(String, '/nav/status',       10)
         self._cmd_pub    = self.create_publisher(Twist,  '/cmd_vel_raw',      10)
+
+        # ── Services: one per mode ───────────────────────────────────────
+        for mode in (MODE_IDLE, MODE_FOLLOW, MODE_STOP, MODE_MANUAL):
+            self.create_service(
+                Trigger, f'/nav/set_{mode.lower()}',
+                lambda req, res, m=mode: self._set_mode_srv(m, res))
 
         # Immediately publish zero so cart cannot drift on startup
         self._cmd_pub.publish(Twist())
@@ -125,16 +138,22 @@ class NavigationNode(Node):
         self._prev_y = y
 
     # ════════════════════════════════════════════════════════════════════
-    # MODE COMMAND CALLBACK  -  remote button presses
+    # MODE SERVICES  -  remote buttons and cart_teleop_node
     # ════════════════════════════════════════════════════════════════════
-    def _mode_cmd_cb(self, msg: String):
-        requested = msg.data.strip().upper()
-        if requested not in VALID_MODES:
-            self.get_logger().warn(f'Unknown mode command: "{msg.data}"')
-            return
+    def _set_mode_srv(self, requested, response):
+        now_sec = self.get_clock().now().nanoseconds / 1e9
+        if (requested == MODE_FOLLOW and
+                now_sec - self._last_target_sec >= UWB_VISIBLE_SEC):
+            response.success = False
+            response.message = f'mode={self._mode}: UWB tag not heard, cannot FOLLOW'
+            self.get_logger().warn('[REMOTE] FOLLOW refused - UWB tag not heard')
+            return response
         old = self._mode
         self._set_mode(requested)
         self.get_logger().info(f'[REMOTE] {old} → {self._mode}')
+        response.success = True
+        response.message = f'mode={self._mode}'
+        return response
 
     # ════════════════════════════════════════════════════════════════════
     # STATUS TIMER  -  publish mode + status, hold zero in STOP/IDLE

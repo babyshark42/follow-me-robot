@@ -31,7 +31,6 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import Log
 from sensor_msgs.msg import Image
-from std_msgs.msg import String
 from visualization_msgs.msg import Marker
 from PIL import Image as PILImage, ImageDraw, ImageFont
 
@@ -210,12 +209,10 @@ class Recorder(Runner):
                 every()
 
     def press(self, mode):
-        for _ in range(40):
-            self.mode_pub.publish(String(data=mode))
-            for _ in range(3):
-                rclpy.spin_once(self, timeout_sec=0.05)
-            if self.mode == mode:
+        for _ in range(20):
+            if self.request_mode(mode):
                 return
+            rclpy.spin_once(self, timeout_sec=0.2)
 
     def walk(self, *points, every=None, hold_still=True):
         for x, y in points:

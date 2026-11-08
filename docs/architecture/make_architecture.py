@@ -29,14 +29,15 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 # ── System description ───────────────────────────────────────────────────
 # kind: own = our node · sim = simulation only · ready = ready-made · test = not launched
 # pubs: (topic, type, note)   subs: (topic, type)
+# srvs / clis: service servers / clients (name, type, note)
 NODES = [
     dict(id='teleop', file='teleop_person_node.py', name='/teleop_person_node',
          pkg='smart_cart_behaviour', kind='own', x=40, y=66,
          pubs=[('/person/cmd_vel', 'geometry_msgs/Twist', '@20Hz'),
-               ('/nav/mode_cmd', 'std_msgs/String', 'on key 1/2/3'),
                ('/remote/button', 'std_msgs/String', 'no subscriber'),
                ('/remote/button_int', 'std_msgs/Int32', 'no subscriber')],
          subs=[('/person/odom', 'nav_msgs/Odometry')],
+         clis=[('/nav/set_<mode>', 'std_srvs/Trigger', 'key 1/2/3 = stop/follow/idle')],
          params=['keys W/A/S/D move person · 1/2/3 = STOP/FOLLOW/IDLE',
                  'linear 0.6 m/s, angular 0.5 rad/s (+/- to change)'],
          desc='Keyboard: drives the person and acts as the remote'),
@@ -45,17 +46,18 @@ NODES = [
          pubs=[('/nav/current_mode', 'std_msgs/String', '@2Hz + on change'),
                ('/nav/status', 'std_msgs/String', '@2Hz'),
                ('/cmd_vel_raw', 'geometry_msgs/Twist', '0 in IDLE/STOP @2Hz')],
-         subs=[('/nav/mode_cmd', 'std_msgs/String'),
-               ('/uwb/distances', 'std_msgs/Float32MultiArray'),
+         subs=[('/uwb/distances', 'std_msgs/Float32MultiArray'),
                ('/odom', 'nav_msgs/Odometry')],
-         params=['mode = idle, target_timeout = 5.0 s',
+         srvs=[('/nav/set_<mode>', 'std_srvs/Trigger', 'idle/follow/stop/manual')],
+         params=['FOLLOW refused while the UWB tag is not heard',
+                 'mode = idle, target_timeout = 5.0 s',
                  'follow_distance, max_speed (declared, unused)'],
          desc='Mode state machine IDLE/FOLLOW/STOP/MANUAL, UWB watchdog'),
     dict(id='cart_teleop', file='cart_teleop_node.py', name='/cart_teleop_node',
          pkg='smart_cart_behaviour', kind='test', x=910, y=66,
-         pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', 'through safety'),
-               ('/nav/mode_cmd', 'std_msgs/String', 'MANUAL at start, IDLE on exit')],
-         subs=[],
+         pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', '@10Hz in MANUAL, through safety')],
+         subs=[('/nav/current_mode', 'std_msgs/String')],
+         clis=[('/nav/set_<mode>', 'std_srvs/Trigger', 'manual at start, idle on exit')],
          params=['not started by launch: ros2 run'],
          desc='Drive the cart by keyboard in MANUAL mode'),
     dict(id='uwb', file='uwb_simulator_node.py', name='/uwb_simulator_node',
@@ -142,7 +144,8 @@ MODE_TABLE = [
 
 RULES = ('Rules: /cmd_vel_raw comes from the follow node in FOLLOW, cart_teleop_node in MANUAL and '
          'navigation_node (0) in IDLE/STOP · /cmd_vel only from obstacle_stop_node · obstacle_stop only '
-         'scales speed, the follow node steers · no services, no actions')
+         'scales speed, the follow node steers · modes change only through the /nav/set_<mode> '
+         'services (std_srvs/Trigger) · no actions')
 QOS = ('QoS/TF: every topic default reliable, depth 10 · odom→base_link from DiffDrive via /tf · '
        'base_link→links from robot_state_publisher · /clock bridged for use_sim_time nodes · '
        'ground truth = OdometryPublisher (world frame), not wheel odom')
@@ -155,6 +158,7 @@ HEAD = 24
 SECTIONS = ['Publishers', 'Subscribers', 'Service servers', 'Service clients',
             'Action servers', 'Action clients', 'Parameters']
 GREEN = '#1B7A4E'
+BLUE = '#1F5FBF'
 INK = '#1C2026'
 MUTED = '#5A6270'
 FILL = {'own': 'white', 'sim': '#EEF0F3', 'ready': '#F6F7F9', 'test': '#F6F7F9'}
@@ -177,12 +181,14 @@ def layout_cards():
         for sec in SECTIONS:
             y += ROW + 1                     # section title
             items = {'Publishers': n['pubs'], 'Subscribers': n['subs'],
+                     'Service servers': n.get('srvs', []),
+                     'Service clients': n.get('clis', []),
                      'Parameters': n['params']}.get(sec, [])
+            key = {'Publishers': 'pub', 'Subscribers': 'sub',
+                   'Service servers': 'srv', 'Service clients': 'cli'}.get(sec)
             for i, it in enumerate(items):
-                if sec == 'Publishers':
-                    rows[('pub', it[0])] = y + i * ROW + ROW / 2
-                elif sec == 'Subscribers':
-                    rows[('sub', it[0])] = y + i * ROW + ROW / 2
+                if key:
+                    rows[(key, it[0])] = y + i * ROW + ROW / 2
             y += max(len(items), 0) * ROW + 3
         cards[n['id']] = dict(x=n['x'], y=n['y'], w=CARD_W, h=y - n['y'] + 4, rows=rows)
     return cards
@@ -236,8 +242,9 @@ def draw(path_pdf, path_png):
     ly = 44
     ax.plot([28, 52], [ly, ly], color=GREEN, lw=1.6)
     ax.text(56, ly, 'topic: Publisher ● → Subscriber', fontsize=6, va='center', family=SANS)
-    ax.text(200, ly, 'no services / actions in this system', fontsize=6, va='center',
-            family=SANS, color=MUTED)
+    ax.plot([200, 224], [ly, ly], color=BLUE, lw=1.2, ls=(0, (3, 1.5)))
+    ax.text(228, ly, 'service: client ○ → server', fontsize=6, va='center', family=SANS)
+    ax.text(330, ly, 'no actions', fontsize=6, va='center', family=SANS, color=MUTED)
     for i, (kind, label) in enumerate([('own', 'own node'), ('ready', 'ready-made / test only'),
                                        ('sim', 'simulation only')]):
         bx = 400 + i * 120
@@ -268,6 +275,9 @@ def draw(path_pdf, path_png):
                 lines = [f'{t} : {ty} {note}'.rstrip() for t, ty, note in n['pubs']]
             elif sec == 'Subscribers':
                 lines = [f'{t} : {ty}' for t, ty in n['subs']]
+            elif sec in ('Service servers', 'Service clients'):
+                items = n.get('srvs' if sec == 'Service servers' else 'clis', [])
+                lines = [f'{t} : {ty} {note}'.rstrip() for t, ty, note in items]
             elif sec == 'Parameters':
                 lines = n['params']
             else:
@@ -325,15 +335,32 @@ def draw(path_pdf, path_png):
     def side_x(c, side):
         return c['x'] + c['w'] if side == 'R' else c['x']
 
-    def wire(pts, start_dot=True):
+    def wire(pts, start_dot=True, color=GREEN, dashed=False):
         xs, ys = zip(*pts)
-        ax.plot(xs, ys, color=GREEN, lw=0.75, zorder=4, solid_joinstyle='miter')
+        ax.plot(xs, ys, color=color, lw=0.75, zorder=4, solid_joinstyle='miter',
+                ls=(0, (3, 1.5)) if dashed else '-')
         if start_dot:
-            ax.plot(*pts[0], 'o', color=GREEN, ms=2.2, zorder=5)
+            ax.plot(*pts[0], 'o', color=color, ms=2.2, zorder=5,
+                    mfc='white' if dashed else color)
         (x0, y0), (x1, y1) = pts[-2], pts[-1]
         ax.annotate('', xy=(x1, y1), xytext=(x0, y0), zorder=5,
-                    arrowprops=dict(arrowstyle='-|>', color=GREEN, lw=0.75,
+                    arrowprops=dict(arrowstyle='-|>', color=color, lw=0.75,
                                     mutation_scale=6, shrinkA=0, shrinkB=0))
+
+    # Service calls: client -> server
+    servers = {t: n['id'] for n in NODES for t, *_ in n.get('srvs', [])}
+    for n in NODES:
+        for t, *_ in n.get('clis', []):
+            a, b = cards[n['id']], cards[servers[t]]
+            ys, yt = a['rows'][('cli', t)], b['rows'][('srv', t)]
+            if b['x'] > a['x'] + a['w']:
+                gx = gutter(('L', b['x']), b['x'], -5)
+                wire([(side_x(a, 'R'), ys), (gx, ys), (gx, yt), (b['x'], yt)],
+                     color=BLUE, dashed=True)
+            else:
+                gx = gutter(('R', b['x']), b['x'] + b['w'], 5)
+                wire([(a['x'], ys), (gx, ys), (gx, yt), (b['x'] + b['w'], yt)],
+                     color=BLUE, dashed=True)
 
     for topic, src, dst in connections():
         if src != 'gz' and dst != 'gz':

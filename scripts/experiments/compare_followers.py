@@ -40,6 +40,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float32, String
+from std_srvs.srv import Trigger
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -137,13 +138,23 @@ class Runner(Node):
                 lambda m, n=name: self.peds.__setitem__(n, self._pose(m)), 10)
         self.crosser_pub = self.create_publisher(Twist, f'/{CROSSER}/cmd_vel', 10)
         self.yield_ignore = set()   # pedestrians the user just walks past
-        self.mode_pub = self.create_publisher(String, '/nav/mode_cmd', 10)
+        self.mode_srv = {m: self.create_client(Trigger, f'/nav/set_{m.lower()}')
+                         for m in ('IDLE', 'FOLLOW', 'STOP', 'MANUAL')}
         self.dropout_pub = self.create_publisher(Float32, '/uwb/sim_dropout', 10)
         self.person_pub = self.create_publisher(Twist, '/person/cmd_vel', 10)
         self.create_subscription(Odometry, '/smart_cart/ground_truth', self._cart_cb, 10)
         self.create_subscription(Odometry, '/person/ground_truth', self._person_cb, 10)
         self.create_subscription(String, '/nav/current_mode',
                                  lambda m: setattr(self, 'mode', m.data), 10)
+
+    def request_mode(self, mode, timeout=5.0):
+        """Call /nav/set_<mode>; True if navigation_node switched to it."""
+        client = self.mode_srv[mode]
+        if not client.wait_for_service(timeout_sec=timeout):
+            return False
+        future = client.call_async(Trigger.Request())
+        rclpy.spin_until_future_complete(self, future, timeout_sec=timeout)
+        return future.done() and future.result().success
 
     @staticmethod
     def _pose(m):
@@ -248,9 +259,8 @@ def run(follower, route, random_people=True, dropout=0.0, person_filter='rw'):
             rclpy.spin_once(n, timeout_sec=0.1)
             if time.monotonic() - start_t > 30.0:
                 raise RuntimeError('no ground truth from the simulation')
-        # A single publish right after start can be lost before discovery
-        while n.mode != 'FOLLOW':
-            n.mode_pub.publish(String(data='FOLLOW'))
+        # FOLLOW is refused until the UWB tag has been heard
+        while not n.request_mode('FOLLOW'):
             for _ in range(5):
                 rclpy.spin_once(n, timeout_sec=0.1)
         t0 = time.monotonic()
@@ -289,7 +299,7 @@ def run(follower, route, random_people=True, dropout=0.0, person_filter='rw'):
                 trace.append((time.monotonic() - t0, n.cart, n.person))
                 peds.append(dict(n.peds))
         n.person_pub.publish(Twist())
-        n.mode_pub.publish(String(data='STOP'))
+        n.request_mode('STOP', timeout=1.0)
     finally:
         n.destroy_node()
         rclpy.shutdown()

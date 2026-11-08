@@ -24,10 +24,12 @@ import sys
 import tty
 import termios
 import threading
+import time
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 
 LINEAR_SPEED  = 0.3
@@ -75,8 +77,10 @@ class CartTeleopNode(Node):
         self._linear  = LINEAR_SPEED
         self._angular = ANGULAR_SPEED
         self._pub      = self.create_publisher(Twist, '/cmd_vel_raw', 10)
-        self._mode_pub = self.create_publisher(String, '/nav/mode_cmd', 10)
-        self._manual_sent = 0
+        self._set_manual  = self.create_client(Trigger, '/nav/set_manual')
+        self._set_idle    = self.create_client(Trigger, '/nav/set_idle')
+        self._manual_req  = None          # pending /nav/set_manual call
+        self._manual_ok   = False
         self._cmd         = Twist()
         self._mode        = None
         self.create_subscription(String, '/nav/current_mode', self._mode_cb, 10)
@@ -92,11 +96,17 @@ class CartTeleopNode(Node):
         self.get_logger().info('Cart Teleop Node started → MANUAL, /cmd_vel_raw')
 
     def _status(self):
-        # Send MANUAL for the first few seconds only: one publish at start
-        # can be lost before discovery, but later a remote STOP must win
-        if self._manual_sent < 3:
-            self._mode_pub.publish(String(data='MANUAL'))
-            self._manual_sent += 1
+        # Ask for MANUAL once at start (retry until navigation_node answers);
+        # afterwards a remote STOP must win, so it is not asked again
+        if not self._manual_ok:
+            if self._manual_req is not None and self._manual_req.done():
+                res = self._manual_req.result()
+                self._manual_ok = res is not None and res.success
+                cprint(f'[CartTeleop] /nav/set_manual -> {res.message if res else "no reply"}')
+                self._manual_req = None
+            if not self._manual_ok and self._manual_req is None and \
+                    self._set_manual.service_is_ready():
+                self._manual_req = self._set_manual.call_async(Trigger.Request())
         cprint(f'[CartTeleop] linear={self._linear:.1f}  angular={self._angular:.1f}')
 
     def _mode_cb(self, msg):
@@ -147,7 +157,12 @@ class CartTeleopNode(Node):
 
     def stop(self):
         self._pub.publish(Twist())
-        self._mode_pub.publish(String(data='IDLE'))
+        if self._set_idle.service_is_ready():
+            done = self._set_idle.call_async(Trigger.Request())
+            for _ in range(20):                    # the spin thread answers it
+                if done.done():
+                    break
+                time.sleep(0.05)
 
 
 def main(args=None):

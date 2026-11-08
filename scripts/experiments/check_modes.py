@@ -21,7 +21,6 @@ import time
 
 import rclpy
 from geometry_msgs.msg import Twist
-from std_msgs.msg import String
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from compare_followers import LOG_DIR, Runner, start_sim  # noqa: E402
@@ -46,10 +45,8 @@ class Probe(Runner):
                 self.walk_to(*walk_to)
 
     def press(self, mode):
-        self.mode_pub.publish(String(data=mode))
         t = time.monotonic()
-        while self.mode != mode and time.monotonic() - t < 3.0:
-            rclpy.spin_once(self, timeout_sec=0.02)
+        self.request_mode(mode)
         return t
 
     def gap(self):
