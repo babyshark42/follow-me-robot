@@ -148,6 +148,19 @@ def test_breadcrumb_side_gap_front_half_only():
         node.destroy_node()
 
 
+def test_breadcrumb_caution_zone():
+    node = FollowMeBreadcrumbNode()
+    try:
+        node._scan = scan({-40: 1.0})                 # someone ahead-right
+        assert node._caution((5.0, 0.0))
+        node._scan = scan({-80: 1.2})                 # beside, not ahead
+        assert not node._caution((5.0, 0.0))
+        node._scan = scan({0: 1.0})                   # the followed user
+        assert not node._caution((1.25, 0.0))
+    finally:
+        node.destroy_node()
+
+
 # ── Safety layer ─────────────────────────────────────────────────────────
 
 class Capture:

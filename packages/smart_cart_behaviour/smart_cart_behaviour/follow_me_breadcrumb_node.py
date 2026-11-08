@@ -19,6 +19,10 @@ Differences to follow_me_node
     a ±40° cone, so a shelf corner beside a narrow gap does not block it.
   - Avoidance turns towards the trail and stops turning as soon as the
     corridor is clear.
+  - Anything in a wide zone ahead caps the speed at CAUTION_SPEED, and a
+    blocked corridor first makes the cart wait BLOCK_WAIT_SEC before it
+    turns away (people crossing are seen early and are not swept by the
+    cart's corners).
   - Speed is limited by the curvature of the trail ahead, and the cart
     turns away from anything closer than SIDE_KEEP_M beside its front half,
     so it does not swing wide in a tight corner and clip the shelf end.
@@ -86,6 +90,12 @@ OBSTACLE_SLOW_DIST = 1.00
 OBSTACLE_STOP_DIST = 0.60
 AVOID_ANG_GAIN     = 1.8
 AVOID_MIN_SEC      = 0.3     # turn at least this long once triggered
+BLOCK_WAIT_SEC     = 2.0     # blocked: stand still this long before turning
+                             # (a person walking past clears by then; turning
+                             # on the spot swings the cart's corners into them)
+CAUTION_AHEAD_M    = 1.5     # anything up to this far ahead of the bumper ...
+CAUTION_HALF_Y_M   = 0.8     # ... and this far either side caps the speed
+CAUTION_SPEED      = 0.3     # m/s: stops within ~5 cm, for people stepping in
 TRAIL_SIDE_RAD     = 0.1     # carrot this far off-axis decides the turn side
 
 # ── LiDAR point filters ───────────────────────────────────────────────────
@@ -152,6 +162,7 @@ class FollowMeBreadcrumbNode(Node):
         self._avoiding      = False
         self._avoid_start_t = 0.0
         self._avoid_dir     = 1.0
+        self._blocked_since = None
 
         self.create_subscription(String, '/nav/current_mode', self._mode_cb, 10)
         self.create_subscription(Float32MultiArray, '/uwb/distances', self._uwb_cb, 10)
@@ -244,6 +255,15 @@ class FollowMeBreadcrumbNode(Node):
             return float(np.min(np.abs(hy[m])) - CART_HALF_Y_M) if np.any(m) else math.inf
 
         return gap(beside & (hy > 0.0)), gap(beside & (hy < 0.0))
+
+    def _caution(self, person_cart):
+        """True if anything is in the wide zone ahead of the bumper."""
+        if self._scan is None:
+            return False
+        _, _, hx, hy, valid = self._hit_points(person_cart)
+        front = SELF_HALF_X_M - 0.05                  # bumper, base_link x
+        return bool(np.any(valid & (hx > front) & (hx < front + CAUTION_AHEAD_M) &
+                           (np.abs(hy) < CAUTION_HALF_Y_M)))
 
     def _obstacle_sectors(self, person_cart):
         """(min_front, min_left, min_right) without self hits and the person."""
@@ -365,6 +385,8 @@ class FollowMeBreadcrumbNode(Node):
                 kappa = max(kappa, 2.0 * abs(py) / (d * d))   # 2·sin(α)/d
         if kappa > 1e-3:
             trail_linear = min(trail_linear, CURVE_RATE / kappa)
+        if self._caution(person_cart):
+            trail_linear = min(trail_linear, CAUTION_SPEED)
 
         # ── LiDAR obstacle avoidance
         # Same zones as follow_me_node, but turn towards the trail (the person
@@ -382,16 +404,27 @@ class FollowMeBreadcrumbNode(Node):
             self._avoiding = False
             self.get_logger().info('[AVOID] Path clear — back on the trail.')
 
+        waiting = False
         if self._avoiding:
             linear, angular = 0.0, self._avoid_dir * MAX_ANGULAR_VEL
         elif min_front < OBSTACLE_STOP_DIST:
-            self._avoiding      = True
-            self._avoid_start_t = time.monotonic()
-            self._avoid_dir     = side
-            self.get_logger().warn(
-                f'[AVOID] Obstacle at {min_front:.2f}m — turning '
-                f'{"LEFT" if self._avoid_dir > 0 else "RIGHT"}')
-            linear, angular = 0.0, self._avoid_dir * MAX_ANGULAR_VEL
+            now = time.monotonic()
+            if self._blocked_since is None:
+                self._blocked_since = now
+                self.get_logger().warn(
+                    f'[BLOCKED] Obstacle at {min_front:.2f}m — waiting')
+            if now - self._blocked_since < BLOCK_WAIT_SEC:
+                waiting = True
+                linear, angular = 0.0, 0.0
+            else:
+                self._blocked_since = None
+                self._avoiding      = True
+                self._avoid_start_t = now
+                self._avoid_dir     = side
+                self.get_logger().warn(
+                    f'[AVOID] Obstacle at {min_front:.2f}m — turning '
+                    f'{"LEFT" if self._avoid_dir > 0 else "RIGHT"}')
+                linear, angular = 0.0, self._avoid_dir * MAX_ANGULAR_VEL
         elif min_front < OBSTACLE_SLOW_DIST:
             proximity = 1.0 - (min_front - OBSTACLE_STOP_DIST) / (
                 OBSTACLE_SLOW_DIST - OBSTACLE_STOP_DIST)
@@ -403,9 +436,11 @@ class FollowMeBreadcrumbNode(Node):
                 throttle_duration_sec=0.3)
         else:
             linear, angular = trail_linear, trail_angular
+        if min_front >= OBSTACLE_STOP_DIST:
+            self._blocked_since = None
 
-        # Keep a gap beside the front half (not while turning on the spot)
-        if not self._avoiding:
+        # Keep a gap beside the front half (not while turning or waiting)
+        if not self._avoiding and not waiting:
             gap_left, gap_right = self._side_gaps(person_cart)
             for gap, away in ((gap_left, -1.0), (gap_right, 1.0)):
                 if gap < SIDE_KEEP_M:

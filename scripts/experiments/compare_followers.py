@@ -14,6 +14,10 @@ gui:=false follower:=...). Routes (person waypoints, world frame):
   uturn  down the main aisle, through the 1.5 m gap after shelf A (0.75 m
          from its end) and back along the upper aisle
   tight  same U-turn but hugging the end and top side of shelf A
+  crossing  straight down the main aisle; random_person_3 is taken over by
+         this script and walks across the aisle at x = 3.2 just after the
+         user has passed, i.e. between the user and the cart
+The test person waits when a random pedestrian is close ahead.
 
 Writes docs/media/follower_compare_<route>[_norandom].png and prints a
 metrics table (random pedestrians are drawn grey).
@@ -45,15 +49,22 @@ ROUTES = {
     # 0.35 m past the shelf end; 0.47 m above its top edge (closer and the
     # test person, who has no avoidance, clips the shelf itself)
     'tight': [(5.85, -0.3), (5.85, 2.2), (1.5, 2.2)],
+    'crossing': [(6.0, -0.3)],
 }
+CROSSER = 'random_person_3'
+CROSS_FROM, CROSS_TO = (3.2, -0.95), (3.2, 1.0)   # clear of both shelves
+CROSS_AFTER_M = 0.5       # start crossing once the user is this far past x = 3.2
+CROSS_SPEED = 0.4
 REACHED_M = 1.6           # cart caught up if it ends within the hold distance
 PEDESTRIANS = ('random_person', 'random_person_2', 'random_person_3')
+YIELD_M = 1.0             # test person waits for a pedestrian this close ahead
+YIELD_HALF_RAD = math.radians(60)
 PERSON_SPEED = 0.6
 HOLD_END_SEC = 12.0
 RUN_TIMEOUT_SEC = 150.0
 CART_L, CART_W = 0.70, 0.50
 TOUCH_M = 0.05            # clearance below this counts as touching
-PERSON_R = 0.22           # user's body radius (person_actor.sdf torso)
+PERSON_R = 0.22           # body radius of the user and the pedestrians (torso)
 
 
 def load_boxes():
@@ -115,11 +126,13 @@ class Runner(Node):
         super().__init__('compare_followers')
         self.cart = self.person = None
         self.mode = None
-        self.peds = {}
+        self.peds = {}            # name -> (x, y, yaw)
         for name in PEDESTRIANS:
             self.create_subscription(
                 Odometry, f'/{name}/ground_truth',
-                lambda m, n=name: self.peds.__setitem__(n, self._xy(m)), 10)
+                lambda m, n=name: self.peds.__setitem__(n, self._pose(m)), 10)
+        self.crosser_pub = self.create_publisher(Twist, f'/{CROSSER}/cmd_vel', 10)
+        self.yield_ignore = set()   # pedestrians the user just walks past
         self.mode_pub = self.create_publisher(String, '/nav/mode_cmd', 10)
         self.person_pub = self.create_publisher(Twist, '/person/cmd_vel', 10)
         self.create_subscription(Odometry, '/smart_cart/ground_truth', self._cart_cb, 10)
@@ -128,8 +141,9 @@ class Runner(Node):
                                  lambda m: setattr(self, 'mode', m.data), 10)
 
     @staticmethod
-    def _xy(m):
-        return (m.pose.pose.position.x, m.pose.pose.position.y)
+    def _pose(m):
+        p = m.pose.pose
+        return (p.position.x, p.position.y, yaw_of(p.orientation))
 
     def _cart_cb(self, m):
         p = m.pose.pose
@@ -140,17 +154,52 @@ class Runner(Node):
         self.person = (p.position.x, p.position.y, yaw_of(p.orientation))
 
     def walk_to(self, x, y):
-        px, py, pyaw = self.person
-        t = Twist()
-        if math.hypot(x - px, y - py) < 0.15:
-            self.person_pub.publish(t)
-            return True
-        err = math.atan2(y - py, x - px) - pyaw
-        err = math.atan2(math.sin(err), math.cos(err))
-        t.angular.z = max(-1.5, min(1.5, 2.5 * err))
-        t.linear.x = PERSON_SPEED if abs(err) < 0.3 else 0.0
+        t, arrived = steer(self.person, x, y, PERSON_SPEED)
+        if self._pedestrian_ahead():
+            t.linear.x = 0.0          # wait like a shopper; pedestrians turn away
         self.person_pub.publish(t)
+        return arrived
+
+    def cross_to(self, x, y, speed):
+        t, arrived = steer(self.peds[CROSSER], x, y, speed)
+        self.crosser_pub.publish(t)
+        return arrived
+
+    def _pedestrian_ahead(self):
+        px, py, pyaw = self.person
+        for name, (ox, oy, _) in self.peds.items():
+            if name in self.yield_ignore:
+                continue
+            bearing = math.atan2(oy - py, ox - px) - pyaw
+            if (math.hypot(ox - px, oy - py) < YIELD_M and
+                    abs(math.atan2(math.sin(bearing), math.cos(bearing))) < YIELD_HALF_RAD):
+                return True
         return False
+
+
+def steer(pose, x, y, speed):
+    """(Twist, arrived): turn towards (x, y), walk once roughly facing it."""
+    px, py, pyaw = pose
+    t = Twist()
+    if math.hypot(x - px, y - py) < 0.15:
+        return t, True
+    err = math.atan2(y - py, x - px) - pyaw
+    err = math.atan2(math.sin(err), math.cos(err))
+    t.angular.z = max(-1.5, min(1.5, 2.5 * err))
+    t.linear.x = speed if abs(err) < 0.3 else 0.0
+    return t, False
+
+
+def stop_node(name):
+    """SIGINT the process running ROS node `name` (launched with __node:=)."""
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as f:
+                args = f.read().split(b'\0')
+        except OSError:
+            continue
+        if f'__node:={name}'.encode() in args:
+            os.kill(int(pid), signal.SIGINT)
 
 
 def start_sim(log, follower='breadcrumb', random_people=True):
@@ -173,6 +222,9 @@ def run(follower, route, random_people=True):
     sim = start_sim(sim_log, follower, random_people)
     time.sleep(3)
     waypoints = ROUTES[route]
+    if route == 'crossing':
+        stop_node(f'{CROSSER}_node')      # this script walks it instead
+    crosser = 'approach'
 
     rclpy.init()
     n = Runner()
@@ -193,6 +245,22 @@ def run(follower, route, random_people=True):
             rclpy.spin_once(n, timeout_sec=0.05)
             if wp < len(waypoints) and n.walk_to(*waypoints[wp]):
                 wp += 1
+            if route == 'crossing' and CROSSER in n.peds:
+                before = crosser
+                if crosser == 'approach' and n.cross_to(*CROSS_FROM, PERSON_SPEED):
+                    crosser = 'wait'
+                elif crosser == 'wait' and n.person[0] > CROSS_FROM[0] + CROSS_AFTER_M:
+                    crosser = 'cross'
+                elif crosser == 'cross' and n.cross_to(*CROSS_TO, CROSS_SPEED):
+                    crosser = 'done'
+                elif crosser in ('wait', 'done'):
+                    n.crosser_pub.publish(Twist())
+                # Someone standing at the side of the aisle: walk past them
+                n.yield_ignore = {CROSSER} if crosser == 'wait' else set()
+                if crosser != before:
+                    cx, cy, _ = n.peds[CROSSER]
+                    print(f'  t={time.monotonic() - t0:5.1f}s crosser {before} -> {crosser} '
+                          f'at ({cx:.2f},{cy:.2f}), user x={n.person[0]:.2f}', flush=True)
             if wp == len(waypoints) and end_t is None:
                 end_t = time.monotonic() + HOLD_END_SEC
             if end_t and time.monotonic() > end_t:
@@ -224,8 +292,21 @@ def run(follower, route, random_people=True):
     log_text = open(sim_log.name).read()
     _, c_end, p_end = trace[-1]
     final = math.hypot(p_end[0] - c_end[0], p_end[1] - c_end[1])
-    ped_dists = [math.hypot(px - c[0], py - c[1])
-                 for (_, c, _), seen in zip(trace, peds) for px, py in seen.values()]
+    ped_dists = [person_gap(c, ped)
+                 for (_, c, _), seen in zip(trace, peds) for ped in seen.values()]
+    # Closest approach to a pedestrian: cart speed and where they were
+    closest = min(((person_gap(c, ped), i, ped) for i, ((_, c, _), seen)
+                   in enumerate(zip(trace, peds)) for ped in seen.values()),
+                  default=None)
+    if closest:
+        g, i, ped = closest
+        (ta, ca, _), (tb, cb, _) = trace[max(i - 2, 0)], trace[min(i + 2, len(trace) - 1)]
+        v = math.hypot(cb[0] - ca[0], cb[1] - ca[1]) / max(tb - ta, 1e-3)
+        dx, dy = ped[0] - ca[0], ped[1] - ca[1]
+        bearing = math.degrees(math.atan2(dy, dx) - ca[2])
+        bearing = (bearing + 180) % 360 - 180
+        print(f'  closest pedestrian {g:.2f} m at t={trace[i][0]:.1f}s: cart speed '
+              f'{v:.2f} m/s, pedestrian at {bearing:+.0f}° from the cart heading', flush=True)
     return dict(
         follower=follower, route=route, trace=trace, peds=peds,
         random_people=random_people,
@@ -296,7 +377,7 @@ def main():
     followers = args or ['direct', 'breadcrumb']
     results = [run(f, route, random_people) for f in followers]
     print(f"{'follower':<11} {'reached':>7} {'min gap':>8} {'touch s':>8} "
-          f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped min':>8} {'user gap':>9}")
+          f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped gap':>8} {'user gap':>9}")
     for r in results:
         print(f"{r['follower']:<11} {str(r['reached']):>7} {r['min_gap']:8.2f} "
               f"{r['touch_sec']:8.1f} {r['stuck_sec']:8.1f} {r['avoid_events']:6d} "
