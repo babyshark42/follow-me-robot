@@ -32,7 +32,7 @@ project(smart_cart_gazebo)
 find_package(ament_cmake REQUIRED)
 
 # Install worlds, launch, config, and models directories
-install(DIRECTORY worlds launch config models
+install(DIRECTORY worlds config models
   DESTINATION share/${PROJECT_NAME}
   OPTIONAL
 )
