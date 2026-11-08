@@ -120,6 +120,9 @@ OCCLUDER_M         = 0.15    # a neighbour beam this much nearer hides an object
 PERSON_SIZE_M      = 0.7     # objects smaller than this count as people even
                              # when standing still (someone waiting to cross)
 TRAIL_SIDE_RAD     = 0.1     # carrot this far off-axis decides the turn side
+CRAWL_SPEED        = 0.1     # m/s: least forward speed in the slow zone; with
+                             # less, the blend only spins the cart on the spot
+                             # (the stop zone and the 90° turn limit never kick in)
 
 # ── LiDAR point filters ───────────────────────────────────────────────────
 LIDAR_X_M          = 0.25          # lidar_joint origin in base_link
@@ -567,6 +570,8 @@ class FollowMeBreadcrumbNode(Node):
             proximity = 1.0 - (min_front - OBSTACLE_STOP_DIST) / (
                 OBSTACLE_SLOW_DIST - OBSTACLE_STOP_DIST)
             linear    = trail_linear * (1.0 - proximity)
+            if trail_linear > CRAWL_SPEED:
+                linear = max(linear, CRAWL_SPEED)
             angular   = (1.0 - proximity) * trail_angular + proximity * side * AVOID_ANG_GAIN
             self.get_logger().warn(
                 f'[LIDAR] Slow zone  front={min_front:.2f}m  '

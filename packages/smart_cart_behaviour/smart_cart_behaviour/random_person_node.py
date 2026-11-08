@@ -181,6 +181,16 @@ class RandomPersonNode(Node):
     # ── State helpers ────────────────────────────────────────────────────────
 
     def _start_turn(self, force_angle=0.0):
+        d, (wx, wy) = self._cart_nearest()
+        if d < CART_CLEAR_M:
+            # Too close to the cart: face straight away from it, no wider turn
+            away = math.atan2(self._y - wy, self._x - wx) - self._yaw
+            away = math.atan2(math.sin(away), math.cos(away))
+            self._turn_remaining = abs(away)
+            self._turn_sign      = 1.0 if away >= 0.0 else -1.0
+            self._state          = self._STATE_TURN
+            self._walk_timer     = self._random_walk_time()
+            return
         angle = force_angle if force_angle > 0.0 else random.uniform(MIN_TURN_RAD, MAX_TURN_RAD)
         # Prefer the direction that leads to a clearer heading
         left_clear  = self._path_clear(self._yaw + angle, strict=False)

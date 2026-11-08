@@ -324,6 +324,12 @@ def test_pedestrian_keeps_clear_of_the_cart_body_but_may_walk_away():
         assert not node._dynamic_blocks(-math.pi / 2)
         node._cart_yaw = math.pi / 2                  # cart turned: now its end
         assert node._dynamic_blocks(-math.pi / 2)     # is 0.55 m away
+        # Too close and facing the cart: turn just far enough to face away
+        node._cart_yaw = 0.0
+        node._x, node._y, node._yaw = 0.80, 0.0, math.pi - 0.3
+        node._start_turn()
+        assert node._turn_remaining == pytest.approx(math.pi - 0.3)
+        assert node._turn_sign == -1.0
     finally:
         node.destroy_node()
 
@@ -350,3 +356,31 @@ def test_avoid_turn_stops_after_90_degrees():
         assert node._cmd_pub.msg.linear.x == 0.0
     finally:
         node.destroy_node()
+
+
+def test_slow_zone_does_not_spin_on_the_spot():
+    def setup(user):
+        node = FollowMeBreadcrumbNode()
+        node._cmd_pub = Capture()
+        node._mode = 'FOLLOW'
+        node._uwb_distances = np.array([np.linalg.norm(np.array(user) - a) for a in ANCHORS])
+        node._uwb_last_t = time.monotonic()
+        node._kf_cycles = 100
+        node._kf.x = np.array(user, dtype=float).reshape(2, 1)
+        node._kf.P = np.eye(2) * 1e-6
+        node._cart = (0.0, 0.0, 0.0)
+        # Wall 0.62 m ahead of the LiDAR: slow zone, almost no forward speed left
+        node._scan = scan({d: 0.62 / math.cos(math.radians(d)) for d in range(-60, 61)})
+        return node
+
+    # Straight into it or bending left: the cart keeps creeping forward (so it
+    # reaches the stop zone and waits there) instead of spinning on the spot
+    for user, turn_left in (((3.0, 0.0), False), ((2.0, 1.5), True)):
+        node = setup(user)
+        try:
+            node._control_loop()
+            assert node._cmd_pub.msg.linear.x == pytest.approx(0.1)
+            if turn_left:
+                assert node._cmd_pub.msg.angular.z > 0.5
+        finally:
+            node.destroy_node()
