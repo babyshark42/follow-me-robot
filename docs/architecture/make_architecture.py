@@ -50,13 +50,14 @@ NODES = [
                ('/odom', 'nav_msgs/Odometry')],
          params=['mode = idle, target_timeout = 5.0 s',
                  'follow_distance, max_speed (declared, unused)'],
-         desc='Mode state machine IDLE/FOLLOW/STOP, UWB watchdog'),
+         desc='Mode state machine IDLE/FOLLOW/STOP/MANUAL, UWB watchdog'),
     dict(id='cart_teleop', file='cart_teleop_node.py', name='/cart_teleop_node',
          pkg='smart_cart_behaviour', kind='test', x=910, y=66,
-         pubs=[('/cmd_vel', 'geometry_msgs/Twist', 'bypasses safety')],
+         pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', 'through safety'),
+               ('/nav/mode_cmd', 'std_msgs/String', 'MANUAL at start, IDLE on exit')],
          subs=[],
-         params=['test only - not started by launch'],
-         desc='Drive the cart directly to check Gazebo motion'),
+         params=['not started by launch: ros2 run'],
+         desc='Drive the cart by keyboard in MANUAL mode'),
     dict(id='uwb', file='uwb_simulator_node.py', name='/uwb_simulator_node',
          pkg='smart_cart_navigation', kind='sim', x=40, y=250,
          pubs=[('/uwb/distances', 'std_msgs/Float32MultiArray', '@20Hz'),
@@ -70,16 +71,18 @@ NODES = [
          params=['noise 0.08 m + bias 0.02 m, max range 10 m',
                  'ground truth first, wheel odom = fallback'],
          desc='Simulated ranges from 4 cart anchors to the person tag'),
-    dict(id='follow', file='follow_me_node.py', name='/follow_me_node',
+    dict(id='follow', file='follow_me_breadcrumb_node.py', name='/follow_me_breadcrumb_node',
          pkg='smart_cart_behaviour', kind='own', x=620, y=250,
-         pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', '@20Hz in FOLLOW')],
+         pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', '@20Hz in FOLLOW'),
+               ('/follow/breadcrumbs', 'visualization_msgs/Marker', 'RViz')],
          subs=[('/nav/current_mode', 'std_msgs/String'),
                ('/uwb/distances', 'std_msgs/Float32MultiArray'),
+               ('/odom', 'nav_msgs/Odometry'),
                ('/scan', 'sensor_msgs/LaserScan')],
-         params=['follow 1.0 m, hold < 1.2 m, resume > 1.6 m',
-                 'v = 0.6(d-1)cos(th) <= 0.8, w = 0.6 th <= 1.2',
-                 'LiDAR slow 1.0 m, stop+turn 0.6 m (constants)'],
-         desc='Trilateration + Kalman2D + follow control + LiDAR avoidance'),
+         params=['trail crumbs 0.4 m, carrot 0.8 m, hold 1.2/1.6 m',
+                 'caution 0.3 m/s, wait 2 s then turn (constants)',
+                 'follower:=direct runs follow_me_node instead'],
+         desc='Trilateration + Kalman2D (odom) + trail following + LiDAR avoidance'),
     dict(id='safety', file='obstacle_stop_node.py', name='/obstacle_stop_node',
          pkg='smart_cart_behaviour', kind='own', x=910, y=250,
          pubs=[('/cmd_vel', 'geometry_msgs/Twist', 'per /cmd_vel_raw msg')],
@@ -93,10 +96,11 @@ NODES = [
     dict(id='random', file='random_person_node.py ×3', name='/random_person{,_2,_3}_node',
          pkg='smart_cart_behaviour', kind='sim', x=40, y=455,
          pubs=[('/<ns>/cmd_vel', 'geometry_msgs/Twist', '@10Hz')],
-         subs=[('/<ns>/odom', 'nav_msgs/Odometry'),
-               ('/odom', 'nav_msgs/Odometry'),
-               ('/person/odom', 'nav_msgs/Odometry')],
-         params=['person_ns'],
+         subs=[('/<ns>/ground_truth', 'nav_msgs/Odometry'),
+               ('/smart_cart/ground_truth', 'nav_msgs/Odometry'),
+               ('/person/ground_truth', 'nav_msgs/Odometry'),
+               ('/<other>/ground_truth', 'nav_msgs/Odometry')],
+         params=['person_ns · random_people:=false skips them'],
          desc='Random walking shoppers that avoid shelves, cart and person'),
     dict(id='rsp', file='robot_state_publisher', name='(ready-made)',
          pkg='robot_state_publisher', kind='ready', x=330, y=455,
@@ -112,7 +116,7 @@ GZ_PORTS = [
     ('sub', '/person/cmd_vel', 'geometry_msgs/Twist'),
     ('pub', '/person/odom', 'nav_msgs/Odometry'),
     ('sub', '/<ns>/cmd_vel ×3', 'geometry_msgs/Twist'),
-    ('pub', '/<ns>/odom ×3', 'nav_msgs/Odometry'),
+    ('pub', '/<ns>/ground_truth ×3', 'nav_msgs/Odometry'),
     ('pub', '/odom', 'nav_msgs/Odometry'),
     ('pub', '/smart_cart/ground_truth', 'nav_msgs/Odometry'),
     ('pub', '/person/ground_truth', 'nav_msgs/Odometry'),
@@ -128,16 +132,17 @@ GZ_PORTS = [
 MODE_TABLE = [
     ('MODE (key)', '/cmd_vel_raw comes from'),
     ('IDLE (3)', 'navigation_node: 0'),
-    ('FOLLOW (2)', 'follow_me_node'),
+    ('FOLLOW (2)', 'follow node'),
     ('STOP (1)', 'navigation_node: 0'),
+    ('MANUAL', 'cart_teleop_node'),
     ('', ''),
-    ('no UWB > 1 s', 'follow_me stops'),
+    ('no UWB > 1 s', 'follow node stops'),
     ('no UWB > 5 s', 'FOLLOW -> IDLE'),
 ]
 
-RULES = ('Rules: /cmd_vel_raw has two publishers (follow_me_node in FOLLOW, navigation_node sends 0 '
-         'in IDLE/STOP) · /cmd_vel normally only from obstacle_stop_node (cart_teleop_node is a test tool '
-         'that bypasses it) · obstacle_stop only scales speed, follow_me steers · no services, no actions')
+RULES = ('Rules: /cmd_vel_raw comes from the follow node in FOLLOW, cart_teleop_node in MANUAL and '
+         'navigation_node (0) in IDLE/STOP · /cmd_vel only from obstacle_stop_node · obstacle_stop only '
+         'scales speed, the follow node steers · no services, no actions')
 QOS = ('QoS/TF: every topic default reliable, depth 10 · odom→base_link from DiffDrive via /tf · '
        'base_link→links from robot_state_publisher · /clock bridged for use_sim_time nodes · '
        'ground truth = OdometryPublisher (world frame), not wheel odom')
@@ -277,7 +282,7 @@ def draw(path_pdf, path_png):
 
     # Mode table (yellow note)
     mx, my = 620, 470
-    ax.add_patch(FancyBboxPatch((mx, my), 228, 96, boxstyle='round,pad=0,rounding_size=3',
+    ax.add_patch(FancyBboxPatch((mx, my), 228, 18 + 12 * len(MODE_TABLE), boxstyle='round,pad=0,rounding_size=3',
                                 fc='#FFF9DB', ec='#D9B84A', lw=0.8, zorder=2))
     for i, (a, b) in enumerate(MODE_TABLE):
         w = 'bold' if i == 0 else 'normal'

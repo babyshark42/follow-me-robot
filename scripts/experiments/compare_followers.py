@@ -364,9 +364,11 @@ def plot(results):
         ax.grid(alpha=0.3)
         ax.set_xlabel('x [m]')
         ax.set_ylabel('y [m]')
-        ax.set_title(f"{r['follower']} ({r['route']}): min gap {r['min_gap']:.2f} m, "
-                     f"touching {r['touch_sec']:.1f} s, stuck {r['stuck_sec']:.1f} s",
-                     fontsize=10)
+        title = (f"{r['follower']} ({r['route']}): shelf gap {r['min_gap']:.2f} m, "
+                 f"stuck {r['stuck_sec']:.1f} s, stop at {r['final_dist']:.2f} m")
+        if r['min_ped'] < math.inf:
+            title += f", pedestrian gap {r['min_ped']:.2f} m"
+        ax.set_title(title, fontsize=9)
         ax.legend(loc='lower right', fontsize=8)
     fig.tight_layout()
     out = OUT_PNG.format(route=results[0]['route'])

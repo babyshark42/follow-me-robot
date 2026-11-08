@@ -1,5 +1,11 @@
 <?xml version="1.0"?>
 <!--
+  Origin: Smart Cart With ROS, PDE4435 Coursework 2 (Middlesex University)
+  by Ashwin Murali Thanalapati, Mohammed Shalaby, Jayashanka Anushan and
+  Vignesh Lakshmanasamy. Used as the base of this project; changes are
+  listed in README section 8.
+-->
+<!--
   random_person.sdf
   ─────────────────────────────────────────────────────────────────────────────
   Autonomous random-walking pedestrian for the supermarket simulation.

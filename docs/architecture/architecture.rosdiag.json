@@ -168,7 +168,7 @@
    "executable": "navigation_node.py",
    "nodeName": "navigation_node",
    "namespaceOverride": null,
-   "description": "Mode state machine IDLE/FOLLOW/STOP, UWB watchdog",
+   "description": "Mode state machine IDLE/FOLLOW/STOP/MANUAL, UWB watchdog",
    "language": "python",
    "parameters": [
     {
@@ -203,7 +203,7 @@
    "executable": "cart_teleop_node.py",
    "nodeName": "cart_teleop_node",
    "namespaceOverride": null,
-   "description": "Drive the cart directly to check Gazebo motion",
+   "description": "Drive the cart by keyboard in MANUAL mode",
    "language": "python",
    "parameters": [
     {
@@ -211,7 +211,7 @@
      "name": "p0",
      "type": "string",
      "defaultValue": "",
-     "description": "test only - not started by launch"
+     "description": "not started by launch: ros2 run"
     }
    ],
    "visual": {
@@ -263,10 +263,10 @@
   {
    "id": "node_5",
    "packageId": "pkg_3",
-   "executable": "follow_me_node.py",
-   "nodeName": "follow_me_node",
+   "executable": "follow_me_breadcrumb_node.py",
+   "nodeName": "follow_me_breadcrumb_node",
    "namespaceOverride": null,
-   "description": "Trilateration + Kalman2D + follow control + LiDAR avoidance",
+   "description": "Trilateration + Kalman2D (odom) + trail following + LiDAR avoidance",
    "language": "python",
    "parameters": [
     {
@@ -274,21 +274,21 @@
      "name": "p0",
      "type": "string",
      "defaultValue": "",
-     "description": "follow 1.0 m, hold < 1.2 m, resume > 1.6 m"
+     "description": "trail crumbs 0.4 m, carrot 0.8 m, hold 1.2/1.6 m"
     },
     {
      "id": "param_5_1",
      "name": "p1",
      "type": "string",
      "defaultValue": "",
-     "description": "v = 0.6(d-1)cos(th) <= 0.8, w = 0.6 th <= 1.2"
+     "description": "caution 0.3 m/s, wait 2 s then turn (constants)"
     },
     {
      "id": "param_5_2",
      "name": "p2",
      "type": "string",
      "defaultValue": "",
-     "description": "LiDAR slow 1.0 m, stop+turn 0.6 m (constants)"
+     "description": "follower:=direct runs follow_me_node instead"
     }
    ],
    "visual": {
@@ -351,7 +351,7 @@
      "name": "p0",
      "type": "string",
      "defaultValue": "",
-     "description": "person_ns"
+     "description": "person_ns · random_people:=false skips them"
     }
    ],
    "visual": {
@@ -526,13 +526,22 @@
    "id": "ep_12",
    "nodeId": "node_3",
    "role": "publisher",
-   "name": "/cmd_vel",
+   "name": "/cmd_vel_raw",
    "nameScope": "absolute",
    "interface": "geometry_msgs/msg/Twist",
-   "note": "bypasses safety"
+   "note": "through safety"
   },
   {
    "id": "ep_13",
+   "nodeId": "node_3",
+   "role": "publisher",
+   "name": "/nav/mode_cmd",
+   "nameScope": "absolute",
+   "interface": "std_msgs/msg/String",
+   "note": "MANUAL at start, IDLE on exit"
+  },
+  {
+   "id": "ep_14",
    "nodeId": "node_4",
    "role": "publisher",
    "name": "/uwb/distances",
@@ -541,7 +550,7 @@
    "note": "@20Hz"
   },
   {
-   "id": "ep_14",
+   "id": "ep_15",
    "nodeId": "node_4",
    "role": "publisher",
    "name": "/uwb/distance",
@@ -550,7 +559,7 @@
    "note": "debug"
   },
   {
-   "id": "ep_15",
+   "id": "ep_16",
    "nodeId": "node_4",
    "role": "publisher",
    "name": "/uwb/angle",
@@ -559,7 +568,7 @@
    "note": "debug"
   },
   {
-   "id": "ep_16",
+   "id": "ep_17",
    "nodeId": "node_4",
    "role": "publisher",
    "name": "/uwb/markers",
@@ -568,7 +577,7 @@
    "note": "RViz"
   },
   {
-   "id": "ep_17",
+   "id": "ep_18",
    "nodeId": "node_4",
    "role": "subscriber",
    "name": "/smart_cart/ground_truth",
@@ -577,7 +586,7 @@
    "note": ""
   },
   {
-   "id": "ep_18",
+   "id": "ep_19",
    "nodeId": "node_4",
    "role": "subscriber",
    "name": "/person/ground_truth",
@@ -586,7 +595,7 @@
    "note": ""
   },
   {
-   "id": "ep_19",
+   "id": "ep_20",
    "nodeId": "node_4",
    "role": "subscriber",
    "name": "/odom",
@@ -595,7 +604,7 @@
    "note": ""
   },
   {
-   "id": "ep_20",
+   "id": "ep_21",
    "nodeId": "node_4",
    "role": "subscriber",
    "name": "/person/odom",
@@ -604,7 +613,7 @@
    "note": ""
   },
   {
-   "id": "ep_21",
+   "id": "ep_22",
    "nodeId": "node_5",
    "role": "publisher",
    "name": "/cmd_vel_raw",
@@ -613,7 +622,16 @@
    "note": "@20Hz in FOLLOW"
   },
   {
-   "id": "ep_22",
+   "id": "ep_23",
+   "nodeId": "node_5",
+   "role": "publisher",
+   "name": "/follow/breadcrumbs",
+   "nameScope": "absolute",
+   "interface": "visualization_msgs/msg/Marker",
+   "note": "RViz"
+  },
+  {
+   "id": "ep_24",
    "nodeId": "node_5",
    "role": "subscriber",
    "name": "/nav/current_mode",
@@ -622,7 +640,7 @@
    "note": ""
   },
   {
-   "id": "ep_23",
+   "id": "ep_25",
    "nodeId": "node_5",
    "role": "subscriber",
    "name": "/uwb/distances",
@@ -631,35 +649,17 @@
    "note": ""
   },
   {
-   "id": "ep_24",
+   "id": "ep_26",
    "nodeId": "node_5",
    "role": "subscriber",
-   "name": "/scan",
+   "name": "/odom",
    "nameScope": "absolute",
-   "interface": "sensor_msgs/msg/LaserScan",
-   "note": ""
-  },
-  {
-   "id": "ep_25",
-   "nodeId": "node_6",
-   "role": "publisher",
-   "name": "/cmd_vel",
-   "nameScope": "absolute",
-   "interface": "geometry_msgs/msg/Twist",
-   "note": "per /cmd_vel_raw msg"
-  },
-  {
-   "id": "ep_26",
-   "nodeId": "node_6",
-   "role": "subscriber",
-   "name": "/cmd_vel_raw",
-   "nameScope": "absolute",
-   "interface": "geometry_msgs/msg/Twist",
+   "interface": "nav_msgs/msg/Odometry",
    "note": ""
   },
   {
    "id": "ep_27",
-   "nodeId": "node_6",
+   "nodeId": "node_5",
    "role": "subscriber",
    "name": "/scan",
    "nameScope": "absolute",
@@ -669,6 +669,33 @@
   {
    "id": "ep_28",
    "nodeId": "node_6",
+   "role": "publisher",
+   "name": "/cmd_vel",
+   "nameScope": "absolute",
+   "interface": "geometry_msgs/msg/Twist",
+   "note": "per /cmd_vel_raw msg"
+  },
+  {
+   "id": "ep_29",
+   "nodeId": "node_6",
+   "role": "subscriber",
+   "name": "/cmd_vel_raw",
+   "nameScope": "absolute",
+   "interface": "geometry_msgs/msg/Twist",
+   "note": ""
+  },
+  {
+   "id": "ep_30",
+   "nodeId": "node_6",
+   "role": "subscriber",
+   "name": "/scan",
+   "nameScope": "absolute",
+   "interface": "sensor_msgs/msg/LaserScan",
+   "note": ""
+  },
+  {
+   "id": "ep_31",
+   "nodeId": "node_6",
    "role": "subscriber",
    "name": "/ultrasonic/left",
    "nameScope": "absolute",
@@ -676,7 +703,7 @@
    "note": ""
   },
   {
-   "id": "ep_29",
+   "id": "ep_32",
    "nodeId": "node_6",
    "role": "subscriber",
    "name": "/ultrasonic/right",
@@ -685,7 +712,7 @@
    "note": ""
   },
   {
-   "id": "ep_30",
+   "id": "ep_33",
    "nodeId": "node_7",
    "role": "publisher",
    "name": "/<ns>/cmd_vel",
@@ -694,34 +721,43 @@
    "note": "@10Hz"
   },
   {
-   "id": "ep_31",
-   "nodeId": "node_7",
-   "role": "subscriber",
-   "name": "/<ns>/odom",
-   "nameScope": "absolute",
-   "interface": "nav_msgs/msg/Odometry",
-   "note": ""
-  },
-  {
-   "id": "ep_32",
-   "nodeId": "node_7",
-   "role": "subscriber",
-   "name": "/odom",
-   "nameScope": "absolute",
-   "interface": "nav_msgs/msg/Odometry",
-   "note": ""
-  },
-  {
-   "id": "ep_33",
-   "nodeId": "node_7",
-   "role": "subscriber",
-   "name": "/person/odom",
-   "nameScope": "absolute",
-   "interface": "nav_msgs/msg/Odometry",
-   "note": ""
-  },
-  {
    "id": "ep_34",
+   "nodeId": "node_7",
+   "role": "subscriber",
+   "name": "/<ns>/ground_truth",
+   "nameScope": "absolute",
+   "interface": "nav_msgs/msg/Odometry",
+   "note": ""
+  },
+  {
+   "id": "ep_35",
+   "nodeId": "node_7",
+   "role": "subscriber",
+   "name": "/smart_cart/ground_truth",
+   "nameScope": "absolute",
+   "interface": "nav_msgs/msg/Odometry",
+   "note": ""
+  },
+  {
+   "id": "ep_36",
+   "nodeId": "node_7",
+   "role": "subscriber",
+   "name": "/person/ground_truth",
+   "nameScope": "absolute",
+   "interface": "nav_msgs/msg/Odometry",
+   "note": ""
+  },
+  {
+   "id": "ep_37",
+   "nodeId": "node_7",
+   "role": "subscriber",
+   "name": "/<other>/ground_truth",
+   "nameScope": "absolute",
+   "interface": "nav_msgs/msg/Odometry",
+   "note": ""
+  },
+  {
+   "id": "ep_38",
    "nodeId": "node_8",
    "role": "publisher",
    "name": "/tf_static",
@@ -730,7 +766,7 @@
    "note": ""
   },
   {
-   "id": "ep_35",
+   "id": "ep_39",
    "nodeId": "node_8",
    "role": "publisher",
    "name": "/robot_description",
@@ -739,7 +775,7 @@
    "note": ""
   },
   {
-   "id": "ep_36",
+   "id": "ep_40",
    "nodeId": "node_8",
    "role": "subscriber",
    "name": "/joint_states",
@@ -748,7 +784,7 @@
    "note": ""
   },
   {
-   "id": "ep_37",
+   "id": "ep_41",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/person/odom",
@@ -757,16 +793,16 @@
    "note": ""
   },
   {
-   "id": "ep_38",
+   "id": "ep_42",
    "nodeId": "node_9",
    "role": "publisher",
-   "name": "/<ns>/odom",
+   "name": "/<ns>/ground_truth",
    "nameScope": "absolute",
    "interface": "nav_msgs/msg/Odometry",
    "note": ""
   },
   {
-   "id": "ep_39",
+   "id": "ep_43",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/odom",
@@ -775,7 +811,7 @@
    "note": ""
   },
   {
-   "id": "ep_40",
+   "id": "ep_44",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/smart_cart/ground_truth",
@@ -784,7 +820,7 @@
    "note": ""
   },
   {
-   "id": "ep_41",
+   "id": "ep_45",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/person/ground_truth",
@@ -793,7 +829,7 @@
    "note": ""
   },
   {
-   "id": "ep_42",
+   "id": "ep_46",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/joint_states",
@@ -802,7 +838,7 @@
    "note": ""
   },
   {
-   "id": "ep_43",
+   "id": "ep_47",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/tf",
@@ -811,7 +847,7 @@
    "note": ""
   },
   {
-   "id": "ep_44",
+   "id": "ep_48",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/clock",
@@ -820,7 +856,7 @@
    "note": ""
   },
   {
-   "id": "ep_45",
+   "id": "ep_49",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/scan",
@@ -829,7 +865,7 @@
    "note": ""
   },
   {
-   "id": "ep_46",
+   "id": "ep_50",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/ultrasonic/left",
@@ -838,7 +874,7 @@
    "note": ""
   },
   {
-   "id": "ep_47",
+   "id": "ep_51",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/ultrasonic/right",
@@ -847,7 +883,7 @@
    "note": ""
   },
   {
-   "id": "ep_48",
+   "id": "ep_52",
    "nodeId": "node_9",
    "role": "subscriber",
    "name": "/person/cmd_vel",
@@ -856,7 +892,7 @@
    "note": ""
   },
   {
-   "id": "ep_49",
+   "id": "ep_53",
    "nodeId": "node_9",
    "role": "subscriber",
    "name": "/<ns>/cmd_vel",
@@ -865,7 +901,7 @@
    "note": ""
   },
   {
-   "id": "ep_50",
+   "id": "ep_54",
    "nodeId": "node_9",
    "role": "subscriber",
    "name": "/cmd_vel",
@@ -880,7 +916,7 @@
   {
    "id": "note_1",
    "kind": "text",
-   "text": "Rules: /cmd_vel_raw has two publishers (follow_me_node in FOLLOW, navigation_node sends 0 in IDLE/STOP) · /cmd_vel normally only from obstacle_stop_node (cart_teleop_node is a test tool that bypasses it) · obstacle_stop only scales speed, follow_me steers · no services, no actions",
+   "text": "Rules: /cmd_vel_raw comes from the follow node in FOLLOW, cart_teleop_node in MANUAL and navigation_node (0) in IDLE/STOP · /cmd_vel only from obstacle_stop_node · obstacle_stop only scales speed, the follow node steers · no services, no actions",
    "imageAssetId": null,
    "visual": {
     "position": {

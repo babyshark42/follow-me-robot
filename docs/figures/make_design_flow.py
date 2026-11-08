@@ -2,7 +2,7 @@
 """
 Design -> model -> estimation -> control flow with the equations used in
 each step. Values match the code (URDF, uwb_simulator_node, uwb_filter_node,
-follow_me_node, obstacle_stop_node).
+follow_me_breadcrumb_node, obstacle_stop_node).
 
     python3 docs/figures/make_design_flow.py   -> docs/media/design_flow.png
 """
@@ -33,26 +33,31 @@ STAGES = [
       r'$\qquad$ person in the cart frame',
       r'$d_i = \Vert\mathbf{p} - \mathbf{a}_i\Vert + 0.02 + n_i, \quad n_i \sim \mathcal{N}(0,\ 0.08^2),'
       r' \quad i = 0, \ldots, 3$']),
-    ('3  ESTIMATION', 'where is the person', '#00a383', 'follow_me_node, uwb_filter_node',
+    ('3  ESTIMATION', 'where is the person', '#00a383', 'follow_me_breadcrumb_node, uwb_filter_node',
      [r'$2(\mathbf{a}_i - \mathbf{a}_0)^{T}\mathbf{p} = d_0^2 - d_i^2 + \Vert\mathbf{a}_i\Vert^2'
       r' - \Vert\mathbf{a}_0\Vert^2 \ \ (i = 1, \ldots, 3) \quad\Rightarrow\quad'
       r' \mathbf{z} = (A^{T}A)^{-1}A^{T}\mathbf{b}$',
-      r'$P^{-} = P + Q \qquad K = P^{-}(P^{-} + R)^{-1} \qquad'
-      r' \hat{\mathbf{p}} \leftarrow \hat{\mathbf{p}} + K(\mathbf{z} - \hat{\mathbf{p}}) \qquad'
-      r' P \leftarrow (I - K)P^{-}$',
-      r'random walk,  $Q = 0.05I,\ R = 0.3I$   $\Rightarrow$   '
-      r'$d = \Vert\hat{\mathbf{p}}\Vert, \quad \theta = \mathrm{atan2}(\hat{p}_y,\ \hat{p}_x)$']),
-    ('4  FOLLOW', 'P-control', '#e17055', 'follow_me_node (20 Hz)',
-     [r'$v = \min(0.8,\ 0.6\,(d - 1.0)) \cdot \max(0,\ \cos\theta)$'
-      r'$\qquad$ ($v = 0$ if $d - 1.0 < 0.15$)',
-      r'$\omega = \mathrm{clamp}(0.6\,\theta,\ \pm 1.2)$'
-      r'$\qquad$ ($\omega = 0$ if $|\theta| < 0.25$ rad)',
+      r'$\mathbf{z}_{odom} = \mathbf{c} + R(\psi)\,\mathbf{z} \qquad P^{-} = P + Q \qquad'
+      r' K = P^{-}(P^{-} + R)^{-1} \qquad \hat{\mathbf{p}} \leftarrow \hat{\mathbf{p}}'
+      r' + K(\mathbf{z}_{odom} - \hat{\mathbf{p}})$',
+      r'random walk in odom (the person barely moves between cycles),  $Q = 0.005I,\ R = 0.3I$']),
+    ('4  FOLLOW', 'breadcrumb trail', '#e17055', 'follow_me_breadcrumb_node',
+     [r'crumb $\hat{\mathbf{p}}$ when 0.4 m from the last 5;   drop crumbs the cart passed;'
+      r'   path $=$ cart $\rightarrow$ crumbs $\rightarrow \hat{\mathbf{p}}$,  length $L$',
+      r'carrot $\mathbf{t}$ 0.8 m along the path,  $\alpha = \mathrm{atan2}(t_y, t_x)$:'
+      r'$\quad v = \min(0.8,\ 0.6\,(L - 1.0))\max(0, \cos\alpha), \quad \omega = 1.5\,\alpha$',
+      r'$v \leq 0.8/\kappa,\ \kappa = 2|p_y|/d^2$ (0.8 and 1.6 m ahead)$\qquad'
+      r' v \leq \sqrt{2 \cdot 0.5\,(d - 1.1)}$  ($d = \Vert\hat{\mathbf{p}}\Vert$)',
       r'hold: stop when $d < 1.2$ m, start again when $d > 1.6$ m']),
-    ('5  AVOID', 'LiDAR reactive', '#d63031', 'follow_me_node',
-     [r'$r_f$ = closest range in front $\pm 40°$,   $s = \pm 1$ towards the freer side (40–80°)',
-      r'$0.6 \leq r_f < 1.0$:   $\lambda = 1 - (r_f - 0.6)/0.4 \qquad v^{\prime} = (1-\lambda)\,v'
-      r' \qquad \omega^{\prime} = (1-\lambda)\,\omega + 1.8\,\lambda\,s$',
-      r'$r_f < 0.6$:   $v^{\prime} = 0,\ \omega^{\prime} = 1.2\,s$  until $r_f \geq 1.0$']),
+    ('5  AVOID', 'LiDAR reactive', '#d63031', 'follow_me_breadcrumb_node',
+     [r'ignore hits on the cart and within 0.45 m of the person;   $r_f$ = closest in the'
+      r' corridor $|y| < 0.35$ m ahead',
+      r'caution $v \leq 0.3$: corridor hit, person-sized ($< 0.7$ m) or moving object'
+      r' up to 1.5 m ahead, $|y| < 0.8$ m',
+      r'$0.6 \leq r_f < 1.0$:  $\lambda = 1 - (r_f - 0.6)/0.4,\ v^{\prime} = (1-\lambda)v,\ '
+      r'\omega^{\prime} = (1-\lambda)\omega + 1.8\lambda s$  ($s$ = trail side)',
+      r'$r_f < 0.6$:  wait 2 s, then $v^{\prime} = 0,\ \omega^{\prime} = 1.2\,s$ until $r_f \geq 1.0$;'
+      r'   side gap $< 0.12$ m $\Rightarrow$ steer away']),
     ('6  SAFETY', 'speed limit', '#2d3436', 'obstacle_stop_node',
      [r'$r_{min} = \min(\mathrm{LiDAR}\ \pm 45°,\ \mathrm{US}_L,\ \mathrm{US}_R)$'
       r'$\qquad v_{out} = k\,v^{\prime}, \quad \omega_{out} = k\,\omega^{\prime}$',
@@ -61,15 +66,20 @@ STAGES = [
       r'LiDAR silent > 0.5 s $\Rightarrow$ $k = 0$;   only in FOLLOW mode, UWB lost > 5 s $\Rightarrow$ IDLE']),
 ]
 
-ARROWS = ['URDF / SDF', r'/uwb/distances  $d_0, \ldots, d_3$', r'$(d,\ \theta)$',
+ARROWS = ['URDF / SDF', r'/uwb/distances  $d_0, \ldots, d_3$', r'$\hat{\mathbf{p}}$ in odom',
           r'$(v,\ \omega)$', r'/cmd_vel_raw  $(v^{\prime},\ \omega^{\prime})$']
 
-W, BOX_H, GAP, X0 = 13.5, 1.55, 0.55, 0.9
+W, GAP, X0, LINE_H = 15.2, 0.55, 0.9, 0.43
+
+
+def box_h(lines):
+    return max(1.55, 0.3 + LINE_H * len(lines))
 
 
 def main():
     n = len(STAGES)
-    H = n * BOX_H + (n - 1) * GAP + 1.4
+    heights = [box_h(st[4]) for st in STAGES]
+    H = sum(heights) + (n - 1) * GAP + 1.4
     fig, ax = plt.subplots(figsize=(W * 0.92, H * 0.92))
     ax.set_xlim(0, W + 1.4)
     ax.set_ylim(0, H)
@@ -78,8 +88,11 @@ def main():
             fontsize=15, weight='bold', color=INK, va='center')
 
     tops = []
+    top = H - 0.85
     for k, (title, sub, col, src, lines) in enumerate(STAGES):
-        top = H - 0.85 - k * (BOX_H + GAP)
+        BOX_H = heights[k]
+        if k:
+            top -= heights[k - 1] + GAP
         tops.append(top)
         ax.add_patch(FancyBboxPatch((X0, top - BOX_H), W - X0, BOX_H,
                                     boxstyle='round,pad=0,rounding_size=0.12',
@@ -92,19 +105,19 @@ def main():
         ax.text(X0 + 0.15, top - BOX_H + 0.12, src.replace(', ', '\n'), fontsize=6.8,
                 color='white', style='italic', va='bottom', linespacing=1.3)
         for j, line in enumerate(lines):
-            ax.text(X0 + 2.95, top - 0.33 - j * 0.43, line, fontsize=9.6, color=INK,
+            ax.text(X0 + 2.95, top - 0.33 - j * LINE_H, line, fontsize=9.6, color=INK,
                     va='center')
 
     for k, label in enumerate(ARROWS):
-        y0 = tops[k] - BOX_H
+        y0 = tops[k] - heights[k]
         y1 = tops[k + 1]
         ax.add_patch(FancyArrowPatch((X0 + 1.1, y0), (X0 + 1.1, y1), arrowstyle='-|>',
                                      mutation_scale=14, color=MUTED, lw=1.4))
         ax.text(X0 + 1.3, (y0 + y1) / 2, label, fontsize=8.5, color=MUTED, va='center')
 
     # Closed loop: /cmd_vel drives the plant again
-    yb = tops[-1] - BOX_H / 2
-    ym = tops[1] - BOX_H / 2
+    yb = tops[-1] - heights[-1] / 2
+    ym = tops[1] - heights[1] / 2
     xr = W + 0.55
     ax.add_patch(FancyArrowPatch((W, yb), (xr, yb), arrowstyle='-', color=MUTED, lw=1.4))
     ax.add_patch(FancyArrowPatch((xr, yb), (xr, ym), arrowstyle='-', color=MUTED, lw=1.4))
