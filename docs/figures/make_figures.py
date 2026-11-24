@@ -40,8 +40,9 @@ def vec(s):
 
 
 # ── Cart (URDF) ────────────────────────────────────────────────────────────
-def load_cart():
-    urdf = subprocess.run(['xacro', XACRO], capture_output=True, text=True, check=True).stdout
+def load_cart(args=()):
+    urdf = subprocess.run(['xacro', XACRO, *args], capture_output=True, text=True,
+                          check=True).stdout
     r = ET.fromstring(urdf)
     joints = {j.find('child').get('link'): (j.find('parent').get('link'),
                                              vec(j.find('origin').get('xyz')))
@@ -100,7 +101,12 @@ def dim(ax, p0, p1, text, off=(0, 0), color=MUTED, fs=8, rot=0):
             bbox=dict(fc='white', ec='none', pad=1))
 
 
-def cart_figure(c, person):
+ALT = '#7B3FBF'          # sensor_layout:=bumper
+GOODS = '#D98C33'        # basket_load:=true
+
+
+def cart_figure(c, person, bumper):
+    """bumper: load_cart() of sensor_layout:=bumper, drawn dashed in purple."""
     L, Wd, Hb = c['base']
     g = c['ground']
     pos = c['pos']
@@ -127,21 +133,34 @@ def cart_figure(c, person):
     for s in ('left_us_link', 'right_us_link'):
         x, y, _ = pos(s)
         top.add_patch(Rectangle((x - 0.009, y - 0.009), 0.018, 0.018, fc=SENS, zorder=5))
-    top.text(pos('left_us_link')[0] + 0.03, 0, 'ultrasonic ×2', fontsize=7, color=SENS,
-             va='center', rotation=90)
+    top.text(pos('left_us_link')[0] - 0.02, 0.135, 'ultrasonic ×2', fontsize=7, color=SENS,
+             ha='right', va='center')
+    bpos = bumper['pos']
+    blx, bly, _ = bpos('lidar_link')
+    top.add_patch(Circle((blx, bly), c['lidar_r'], fc='none', ec=ALT, lw=1.4, ls='--', zorder=6))
+    top.text(blx, bly - 0.065, 'LiDAR (bumper)', fontsize=7, color=ALT, ha='center',
+             va='top')
+    for s in ('rear_left_us_link', 'rear_right_us_link'):
+        x, y, _ = bpos(s)
+        top.add_patch(Rectangle((x - 0.009, y - 0.009), 0.018, 0.018, fc='none', ec=ALT,
+                                lw=1.2, ls='--', zorder=6))
+    top.text(bpos('rear_left_us_link')[0] + 0.03, 0, 'ultrasonic ×2\n(bumper layout)',
+             fontsize=6.5, color=ALT, va='center', ha='left')
     top.annotate('', xy=(0.45, 0.45), xytext=(0.2, 0.45),
                  arrowprops=dict(arrowstyle='-|>', color=CART, lw=1.4))
     top.text(0.47, 0.45, 'front (+x)', fontsize=8, color=CART, va='center')
     fx = pos('front_left_wheel')[0]
     rx = pos('rear_left_wheel')[0]
     dim(top, (-L / 2, -0.42), (L / 2, -0.42), f'length {L:.2f} m')
-    dim(top, (-L / 2 - 0.1, -Wd / 2), (-L / 2 - 0.1, Wd / 2), f'width {Wd:.2f} m', rot=90)
+    dim(top, (-L / 2 - 0.12, -Wd / 2), (-L / 2 - 0.12, Wd / 2), f'width {Wd:.2f} m', rot=90)
     dim(top, (rx, 0.37), (fx, 0.37), f'wheelbase {fx - rx:.2f} m')
-    dim(top, (L / 2 + 0.12, -c['sep'] / 2), (L / 2 + 0.12, c['sep'] / 2),
+    dim(top, (L / 2 + 0.2, -c['sep'] / 2), (L / 2 + 0.2, c['sep'] / 2),
         f'track {c["sep"]:.2f} m', rot=90)
     top.text(-L / 2, -0.55, 'dark = drive wheels (DiffDrive), grey = passive', fontsize=7.5,
              color=MUTED)
-    top.set_xlim(-0.62, 0.68)
+    top.text(-L / 2, -0.60, 'purple dashed = sensor_layout:=bumper (default: basket)',
+             fontsize=7.5, color=ALT)
+    top.set_xlim(-0.62, 0.72)
     top.set_ylim(-0.62, 0.52)
 
     # Side view (x right, z up, floor = 0), person behind for scale
@@ -166,15 +185,29 @@ def cart_figure(c, person):
         side.add_patch(Circle((x, g + az), 0.028, fc=SENS, zorder=5))
     usx, _, usz = pos('left_us_link')
     side.add_patch(Rectangle((usx - 0.009, g + usz - 0.007), 0.018, 0.014, fc=SENS))
+    # Goods in the basket (basket_load:=true) and the plane of the basket LiDAR
+    side.add_patch(Rectangle((bx - 0.225, g + Hb / 2), 0.45, 0.20, fc=GOODS, ec=GOODS,
+                             alpha=0.35, lw=1))
+    side.text(bx, g + Hb / 2 + 0.13, 'goods (basket_load)\nblock the LiDAR plane ····',
+              fontsize=7, ha='center', va='center', color='#8A5010')
+    side.plot([-L / 2 - 0.05, lx], [g + lz, g + lz], color=INK, lw=0.8, ls=':')
+    blx_, _, blz = bumper['pos']('lidar_link')
+    side.add_patch(Rectangle((blx_ - c['lidar_r'], g + blz - c['lidar_h'] / 2),
+                             2 * c['lidar_r'], c['lidar_h'], fc='none', ec=ALT, lw=1.4, ls='--'))
+    side.text(0.50, g + blz - 0.04, f'LiDAR (bumper) z = {g + blz:.2f} m', fontsize=7.5,
+              color=ALT, va='center')
+    rux, _, ruz = bumper['pos']('rear_left_us_link')
+    side.add_patch(Rectangle((rux - 0.009, g + ruz - 0.007), 0.018, 0.014, fc='none', ec=ALT,
+                             lw=1.2, ls='--'))
     top_z = g + hz + 0.012
     dim(side, (L / 2 + 0.08, 0), (L / 2 + 0.08, g + Hb / 2), f'{g + Hb / 2:.2f}', rot=90)
     dim(side, (-L / 2 - 0.08, 0), (-L / 2 - 0.08, top_z), f'overall height {top_z:.2f} m',
         rot=90)
-    side.text(lx, g + lz + 0.09, f'LiDAR z = {g + lz:.2f} m', fontsize=7.5, ha='center')
+    side.text(lx + 0.06, g + lz + 0.035, f'LiDAR z = {g + lz:.2f} m', fontsize=7.5, ha='left')
     side.text(ax_ + 0.05, g + az - 0.05, f'UWB anchors z = {g + az:.2f} m', fontsize=7.5,
               color=SENS)
-    side.text(usx + 0.03, g + usz - 0.04, f'ultrasonic z = {g + usz:.2f} m', fontsize=7.5,
-              color=SENS)
+    side.text(0.50, g + usz + 0.03, f'ultrasonic z = {g + usz:.2f} m', fontsize=7.5,
+              color=SENS, va='center')
     side.text(pos('front_left_wheel')[0], 0.2 * c['wr'] - 0.06,
               f'wheel r = {c["wr"]:.3f} m', fontsize=7.5, ha='center')
     # person where the cart stops and waits (~1.3 m centre to centre, see README)
@@ -203,7 +236,9 @@ def cart_figure(c, person):
     top.set_ylabel('y [m]', fontsize=8, color=MUTED)
     side.set_ylabel('z [m]', fontsize=8, color=MUTED)
     fig.suptitle(f'smart_cart.urdf.xacro — mass {c["mass"]:.0f} kg base, '
-                 f'LiDAR {c["lidar"][0]} samples / 360°, range {float(c["lidar"][1]):.0f} m',
+                 f'LiDAR {c["lidar"][0]} samples / 360° (basket) or '
+                 f'{bumper["lidar"][0]} samples / 270° (bumper), '
+                 f'range {float(c["lidar"][1]):.0f} m',
                  fontsize=10, color=MUTED, y=0.02)
     fig.tight_layout()
     fig.savefig(os.path.join(OUT, 'cart_dimensions.png'), dpi=170, facecolor='white')
@@ -321,6 +356,6 @@ def world_figure(boxes, sp):
 
 if __name__ == '__main__':
     os.makedirs(OUT, exist_ok=True)
-    cart_figure(load_cart(), load_person())
+    cart_figure(load_cart(), load_person(), load_cart(['sensor_layout:=bumper']))
     world_figure(load_world(), spawns())
     print('wrote docs/media/cart_dimensions.png, docs/media/world_map.png')

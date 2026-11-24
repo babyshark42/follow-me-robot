@@ -5,8 +5,11 @@ headless simulation, joined into one file.
 
     python3 scripts/demo/record_demo.py              # all scenes, ~10 min
     python3 scripts/demo/record_demo.py crossing     # re-record one scene, re-join
+    python3 scripts/demo/record_demo.py --controllers   # P, LQR and MPC, ~5 min
 
 -> docs/media/demo.mp4 (real time) and docs/media/demo.webp (6x speed)
+   --controllers: docs/media/demo_controllers.mp4 / .webp - the same tight
+   U-turn driven by the P follower, the LQR follower and the MPC follower
 
 Each scene starts start_all.launch.py gui:=false (via compare_followers.start_sim),
 spawns a top-down camera (demo_camera.sdf), walks the user along fixed
@@ -78,6 +81,7 @@ class Recorder(Runner):
         self.cmd_raw = Twist()
         self.cmd = Twist()
         self.state, self.state_until = '', 0.0
+        self.controller = ''
         self.create_subscription(Odometry, '/odom', self._odom_cb, 10)
         self.create_subscription(Marker, '/follow/breadcrumbs', self._crumbs_cb, 10)
         self.create_subscription(Twist, '/cmd_vel_raw',
@@ -105,10 +109,15 @@ class Recorder(Runner):
         self.crumbs = [(p.x, p.y) for p in m.points]
 
     def _log_cb(self, m):
-        if m.name != 'follow_me_breadcrumb_node':
+        if m.name not in FOLLOW_NODES:
             return
         now, text = time.monotonic(), m.msg
-        if text.startswith('[CAUTION]'):
+        if text.startswith('[MPC] trail') or text.startswith('[LQR] trail'):
+            self.state, self.state_until = ('sharp turn: P turns the cart first, then '
+                                            f'{text[1:4]} takes over'), now + 0.8
+        elif text.startswith('[MPC] OSQP'):
+            self.state, self.state_until = 'MPC: no QP solution, P command this cycle', now + 0.8
+        elif text.startswith('[CAUTION]'):
             reason = text.split()[1]
             if self.state_until < now or self.state.startswith('CAUTION'):
                 self.state, self.state_until = f'CAUTION ({reason}): max 0.3 m/s', now + 0.8
@@ -162,6 +171,11 @@ class Recorder(Runner):
 
         d.rectangle([0, 0, W, 44], fill=(0, 0, 0, 170))
         d.text((14, 9), self.caption, fill='white', font=self.font)
+        if self.controller:
+            label = 'controller: ' + self.controller
+            tw = d.textlength(label, font=self.small)
+            d.rectangle([W - tw - 34, H - 84, W - 10, H - 48], fill=(20, 60, 140, 210))
+            d.text((W - tw - 22, H - 78), label, fill='white', font=self.small)
         if self.state and time.monotonic() < self.state_until and self.mode == 'FOLLOW':
             d.rectangle([0, 46, W, 80], fill=(200, 60, 20, 190))
             d.text((14, 51), 'cart: ' + self.state, fill='white', font=self.font)
@@ -382,13 +396,43 @@ SCENES = {
 }
 
 
+CONTROLLER_SCENES = {
+    'p_tight': dict(
+        title='P-control (default)', follower='breadcrumb', controller='P (carrot 0.8 m)',
+        cam=(3.0, 1.0, 7.0), random_people=False,
+        lines=['Steers at a point 0.8 m ahead on the trail:  ω = 1.5·α',
+               'Same as the state feedback ω = −[1.88, 1.50]·[e_lateral, e_heading]',
+               'Gazebo, tight U-turn: reached 2/2, closest to the shelf 0.20–0.23 m'],
+        run=scene_route('tight', 'P-control: FOLLOW into the store',
+                        'Tight U-turn round the end of the shelf')),
+    'lqr_tight': dict(
+        title='LQR steering (follower:=lqr)', follower='lqr',
+        controller='LQR (Q = diag(4, 0.25), R = 1)', cam=(3.0, 1.0, 7.0), random_people=False,
+        lines=['ω = v·κ − K(v)·[e_lateral, e_heading], K from the discrete Riccati equation',
+               'Error measured at the closest point of the trail (no look-ahead)',
+               'Offline it steered 2–4 times harder than P and passed the shelf closer'],
+        run=scene_route('tight', 'LQR: FOLLOW into the store',
+                        'Tight U-turn round the end of the shelf')),
+    'mpc_tight': dict(
+        title='MPC (follower:=mpc)', follower='mpc', controller='MPC (2 s plan, OSQP)',
+        cam=(3.0, 1.0, 7.0), random_people=False,
+        lines=['Plans v and ω 2 s ahead along the trail as a QP, every 0.05 s',
+               'Constraints: speed limits, wheel acceleration, shelf corridor from LiDAR',
+               'Gazebo, tight U-turn: reached 3/3, but touched the shelf in 1 of 3 runs'],
+        run=scene_route('tight', 'MPC: FOLLOW into the store',
+                        'Tight U-turn round the end of the shelf')),
+}
+FOLLOW_NODES = {'follow_me_breadcrumb_node', 'follow_me_lqr_node', 'follow_me_mpc_node'}
+
+
 def record_scene(name, spec, out):
     os.makedirs(WORK, exist_ok=True)
     log = open(os.path.join(WORK, f'{name}_sim.log'), 'w')
-    sim = start_sim(log, 'breadcrumb', spec['random_people'])
+    sim = start_sim(log, spec.get('follower', 'breadcrumb'), spec['random_people'])
     bridge = None
     rclpy.init()
     n = Recorder(spec['cam'], out)
+    n.controller = spec.get('controller', '')
     try:
         cx, cy, cz = spec['cam']
         subprocess.run(['ros2', 'run', 'ros_gz_sim', 'create', '-name', 'demo_camera',
@@ -429,14 +473,21 @@ def record_scene(name, spec, out):
 
 
 def main():
-    names = sys.argv[1:] or list(SCENES)
+    args = sys.argv[1:]
+    scenes, out_mp4, out_webp = SCENES, OUT_MP4, OUT_WEBP
+    if '--controllers' in args:
+        args.remove('--controllers')
+        scenes = CONTROLLER_SCENES
+        out_mp4 = os.path.join(MEDIA, 'demo_controllers.mp4')
+        out_webp = os.path.join(MEDIA, 'demo_controllers.webp')
+    names = args or list(scenes)
     os.makedirs(WORK, exist_ok=True)
     parts = []
     for name in names:
         out = os.path.join(WORK, f'{name}.mp4')
-        record_scene(name, SCENES[name], out)
+        record_scene(name, scenes[name], out)
         parts.append(out)
-    parts = [os.path.join(WORK, f'{name}.mp4') for name in SCENES]
+    parts = [os.path.join(WORK, f'{name}.mp4') for name in scenes]
     if not all(os.path.exists(p) for p in parts):
         print('recorded', ', '.join(names), '- other scenes missing, not joined')
         return
@@ -444,11 +495,11 @@ def main():
     with open(listing, 'w') as f:
         f.writelines(f"file '{p}'\n" for p in parts)
     subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0',
-                    '-i', listing, '-c', 'copy', OUT_MP4], check=True)
-    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', OUT_MP4, '-vf',
+                    '-i', listing, '-c', 'copy', out_mp4], check=True)
+    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', out_mp4, '-vf',
                     'setpts=PTS/6,fps=8,scale=640:-1', '-loop', '0', '-q:v', '55',
-                    OUT_WEBP], check=True)
-    print(f'wrote {OUT_MP4} and {OUT_WEBP}')
+                    out_webp], check=True)
+    print(f'wrote {out_mp4} and {out_webp}')
 
 
 if __name__ == '__main__':

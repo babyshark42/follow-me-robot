@@ -28,7 +28,9 @@ from smart_cart_behaviour.lqr_steering import LqrSteering
 
 LQR_TUNING = {
     'lqr_q_lat':       4.0,    # weight of the sideways offset [1/m^2]
-    'lqr_q_head':      1.0,    # weight of the heading error [1/rad^2]
+    # weight of the heading error [1/rad^2]: 0.25 was the only value that
+    # passed the tight route offline every time (1.0 stalled at the shelf end)
+    'lqr_q_head':      0.25,
     'lqr_r':           1.0,    # weight of the turn rate [s^2/rad^2]
     'lqr_max_heading': 0.5,    # rad, trail further off the nose -> P turn
 }

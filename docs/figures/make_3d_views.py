@@ -7,6 +7,9 @@ saves one frame.
 
     python3 docs/figures/make_3d_views.py
     -> docs/media/view_cart.png, view_store.png, view_aisle.png
+    python3 docs/figures/make_3d_views.py --bumper
+    -> docs/media/view_cart_bumper.png, view_cart_bumper_rear.png
+       (sensor_layout:=bumper with goods in the basket, front and rear)
 """
 
 import math
@@ -34,6 +37,10 @@ VIEWS = {
     'view_store': ((-6.6, -4.6, 6.5), (4.0, 0.3, 0.0)),
     'view_aisle': ((-10.3, -0.9, 1.8), (-4.0, 0.0, 0.5)),
 }
+BUMPER_VIEWS = {
+    'view_cart_bumper':      ((-7.15, -0.85, 0.95), (-8.0, 0.0, 0.40)),
+    'view_cart_bumper_rear': ((-8.85, 0.85, 0.95), (-8.0, 0.0, 0.40)),
+}
 
 
 class Grabber(Node):
@@ -56,9 +63,14 @@ def gz_service(args):
 
 
 def main():
+    bumper = '--bumper' in sys.argv
+    views = BUMPER_VIEWS if bumper else VIEWS
     os.makedirs(LOG_DIR, exist_ok=True)
     log = open(os.path.join(LOG_DIR, 'views_sim.log'), 'w')
-    sim = start_sim(log, 'breadcrumb', random_people=True)
+    if bumper:
+        sim = start_sim(log, 'breadcrumb', random_people=False, layout='bumper', load=True)
+    else:
+        sim = start_sim(log, 'breadcrumb', random_people=True)
     bridge = subprocess.Popen(['ros2', 'run', 'ros_gz_bridge', 'parameter_bridge',
                                '/demo_cam@sensor_msgs/msg/Image[gz.msgs.Image'],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -67,7 +79,7 @@ def main():
     n = Grabber()
     try:
         time.sleep(3)
-        for name, ((cx, cy, cz), (tx, ty, tz)) in VIEWS.items():
+        for name, ((cx, cy, cz), (tx, ty, tz)) in views.items():
             yaw = math.atan2(ty - cy, tx - cx)
             pitch = math.atan2(cz - tz, math.hypot(tx - cx, ty - cy))   # + looks down
             subprocess.run(['ros2', 'run', 'ros_gz_sim', 'create', '-name', 'view_cam',
