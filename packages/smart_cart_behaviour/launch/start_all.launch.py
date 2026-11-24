@@ -16,6 +16,12 @@ Drive layer (default gz = gz-sim DiffDrive plugin; ros2_control =
 diff_drive_controller through gz_ros2_control):
   ros2 launch smart_cart_behaviour start_all.launch.py drive:=ros2_control
 
+Sensor layout (default basket = LiDAR in the basket, ultrasonic at the
+front; bumper = LiDAR in the front bumper, ultrasonic at the rear):
+  ros2 launch smart_cart_behaviour start_all.launch.py sensor_layout:=bumper
+Goods in the basket (to see what they hide from the LiDAR):
+  ros2 launch smart_cart_behaviour start_all.launch.py basket_load:=true
+
 UWB blocked by shelves (non line of sight, extra range in metres):
   ros2 launch smart_cart_behaviour start_all.launch.py nlos:=0.3
 
@@ -85,11 +91,15 @@ def generate_launch_description():
     person_filter = LaunchConfiguration('person_filter')
     drive = LaunchConfiguration('drive')
     nlos = LaunchConfiguration('nlos')
+    sensor_layout = LaunchConfiguration('sensor_layout')
+    basket_load = LaunchConfiguration('basket_load')
     use_ros2_control = EqualsSubstitution(drive, 'ros2_control')
+    bumper = EqualsSubstitution(sensor_layout, 'bumper')
 
     robot_urdf = ParameterValue(
         Command(['xacro ', xacro_file, ' drive:=', drive,
-                 ' controllers_file:=', controllers]),
+                 ' controllers_file:=', controllers,
+                 ' sensor_layout:=', sensor_layout, ' basket_load:=', basket_load]),
         value_type=str)
 
     return LaunchDescription([
@@ -108,6 +118,15 @@ def generate_launch_description():
             'drive', default_value='gz', choices=['gz', 'ros2_control'],
             description='gz = gz-sim DiffDrive plugin, '
                         'ros2_control = diff_drive_controller via gz_ros2_control'),
+
+        DeclareLaunchArgument(
+            'sensor_layout', default_value='basket', choices=['basket', 'bumper'],
+            description='basket = LiDAR in the basket (360 deg), ultrasonic at the front; '
+                        'bumper = LiDAR in the front bumper (270 deg), ultrasonic at the rear'),
+
+        DeclareLaunchArgument(
+            'basket_load', default_value='false', choices=['true', 'false'],
+            description='true = a box of goods in the basket'),
 
         DeclareLaunchArgument(
             'nlos', default_value='0.0',
@@ -240,6 +259,10 @@ def generate_launch_description():
                 parameters=[{
                     'use_sim_time': True,
                     'stamped_output': ParameterValue(use_ros2_control, value_type=bool),
+                    'rear_sensors': ParameterValue(bumper, value_type=bool),
+                    'lidar_x': ParameterValue(
+                        PythonExpression(['0.40 if "', sensor_layout, '" == "bumper" else 0.25']),
+                        value_type=float),
                 }],
             ),
 

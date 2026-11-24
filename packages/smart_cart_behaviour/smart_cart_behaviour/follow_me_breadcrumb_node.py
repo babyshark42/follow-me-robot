@@ -138,7 +138,11 @@ PERSON_SIZE_M      = 0.7     # objects smaller than this count as people even
 TRAIL_SIDE_RAD     = 0.1     # carrot this far off-axis decides the turn side
 
 # ── LiDAR point filters ───────────────────────────────────────────────────
-LIDAR_X_M          = 0.25          # lidar_joint x in base_link (until TF has it)
+LIDAR_X_M          = 0.25          # lidar_joint x in base_link (until TF has it);
+                                   # also the reference x that r_f is measured
+                                   # from, whatever the sensor layout, so the
+                                   # obstacle distances mean the same with the
+                                   # LiDAR in the bumper (x = 0.40)
 SELF_HALF_X_M      = 0.40          # cart 0.70 x 0.50 m + 5 cm margin
 SELF_HALF_Y_M      = 0.30
 PERSON_MASK_M      = 0.45          # person radius 0.22 m + UWB error
@@ -380,7 +384,7 @@ class FollowMeBreadcrumbNode(Node):
         moving objects)."""
         _, ranges, hx, hy, valid = hits
         along = valid & (hx >= -SELF_HALF_X_M) & (hx <= SIDE_X_RANGE_M[1])
-        return along & (self._small_objects(ranges, hx, hy, valid) |
+        return along & (self._small_objects(ranges, hx, hy, valid, self._scan_wraps()) |
                         self._moved(hx, hy, along, now))
 
     def _side_gaps(self, person_cart, now=None, hits=None):
@@ -425,13 +429,21 @@ class FollowMeBreadcrumbNode(Node):
         c, s = math.cos(cyaw), math.sin(cyaw)
         return np.column_stack((cx + c * hx - s * hy, cy + s * hx + c * hy))
 
+    def _scan_wraps(self):
+        """Return True if the scan is a full circle (last beam is next to the first)."""
+        scan = self._scan
+        return (scan is not None and
+                abs(len(scan.ranges) * scan.angle_increment - 2 * math.pi) <
+                2 * scan.angle_increment)
+
     @staticmethod
-    def _small_objects(ranges, hx, hy, valid):
+    def _small_objects(ranges, hx, hy, valid, wrap=True):
         """Mask of hits that belong to an object smaller than PERSON_SIZE_M
         (hits split into objects by gaps between neighbouring beams). An
         object cut short by something nearer at either end (the cart's own
         anchor masts and basket hide most of a shelf beside it) has an
-        unknown size and does not count."""
+        unknown size and does not count. wrap=False for a scan that is not a
+        full circle (sensor_layout:=bumper, 270 deg)."""
         small = np.zeros_like(valid)
         idx = np.flatnonzero(valid)
         if len(idx) == 0:
@@ -449,6 +461,8 @@ class FollowMeBreadcrumbNode(Node):
             occluded = False
             for end, step in ((members[0], -1), (members[-1], 1)):
                 for j in (end + step, end + 2 * step):
+                    if not wrap and not 0 <= j < n:
+                        continue
                     r = ranges[j % n]
                     if np.isfinite(r) and r < ranges[end] - OCCLUDER_M:
                         occluded = True
@@ -470,7 +484,7 @@ class FollowMeBreadcrumbNode(Node):
             return 'corridor'
         if not np.any(zone):
             return None
-        small = zone & self._small_objects(ranges, hx, hy, valid)
+        small = zone & self._small_objects(ranges, hx, hy, valid, self._scan_wraps())
         if np.any(small):
             i = int(np.flatnonzero(small)[np.argmin(np.hypot(hx[small], hy[small]))])
             return (f'person-sized at ({hx[i]:.2f},{hy[i]:.2f}), user at '
@@ -491,7 +505,7 @@ class FollowMeBreadcrumbNode(Node):
         # a cone also catches shelf corners beside the cart in a narrow gap
         # and then never reports clear
         ahead = valid & (hx > SELF_HALF_X_M) & (np.abs(hy) < CORRIDOR_HALF_Y_M)
-        front = float(np.min(hx[ahead]) - self._lidar_x) if np.any(ahead) else math.inf
+        front = float(np.min(hx[ahead]) - LIDAR_X_M) if np.any(ahead) else math.inf
 
         f, s = FRONT_HALF_DEG, SIDE_HALF_DEG
         return front, sector(f, s), sector(-s, -f)

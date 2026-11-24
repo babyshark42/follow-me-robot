@@ -26,6 +26,13 @@ gui:=false follower:=...). Routes (person waypoints, world frame):
   walkback  the user walks 4 m ahead, turns round and walks back past the
          cart (1 m to its left) to behind where it started: the cart has
          to turn round on the spot and follow the other way
+  lowbox  straight along the main aisle; once the user is past x = -0.4 a
+         0.3 m high box appears on the trail at x = -1.0, between the user
+         and the cart. It is below the plane of the LiDAR in the basket
+         (0.425 m) but not below the bumper LiDAR (0.25 m) or the front
+         ultrasonic sensors (0.275 m)
+
+--layout bumper / --load: sensor_layout:=bumper / basket_load:=true
 The test person waits when a random pedestrian is close ahead.
 
 Writes docs/media/follower_compare_<route>[_norandom].png and prints a
@@ -64,8 +71,17 @@ ROUTES = {
     # Starts at (-6, 0), cart at (-8, 0). Back along y = 1.0: 0.5 m between
     # the user's body and the cart's side (the test person cannot avoid it)
     'walkback': [(-2.0, 0.0), (-2.0, 1.0), (-9.5, 1.0)],
+    'lowbox': [(4.0, -0.3)],
 }
-PLOT_VIEW = {'walkback': (-10.5, -1.0, -1.5, 2.5)}    # x0, x1, y0, y1
+LOWBOX = (-1.0, -0.15, 0.30, 0.30, 0.0)     # cx, cy, sx, sy, yaw; 0.3 m high
+LOWBOX_AFTER_X = -0.4                        # appears once the user is past this x
+LOWBOX_SDF = ('<sdf version="1.9"><model name="lowbox"><static>true</static><link name="l">'
+              '<collision name="c"><geometry><box><size>0.3 0.3 0.3</size></box></geometry>'
+              '</collision><visual name="v"><geometry><box><size>0.3 0.3 0.3</size></box>'
+              '</geometry><material><diffuse>0.9 0.2 0.2 1</diffuse></material></visual>'
+              '</link></model></sdf>')
+PLOT_VIEW = {'walkback': (-10.5, -1.0, -1.5, 2.5),    # x0, x1, y0, y1
+             'lowbox': (-9.0, 5.0, -2.0, 2.0)}
 DEFAULT_VIEW = (-1.0, 8.0, -1.5, 4.6)
 CROSSER = 'random_person_3'
 CROSS_FROM, CROSS_TO = (3.2, -0.95), (3.2, 1.0)   # clear of both shelves
@@ -221,7 +237,7 @@ def stop_node(name):
 
 
 def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw',
-              drive='gz', nlos=0.0):
+              drive='gz', nlos=0.0, layout='basket', load=False):
     # A gz server left over from an earlier run shares the topics and the new
     # one never publishes; clear it first
     subprocess.run(['pkill', '-9', '-f', 'gz sim -r'], check=False)
@@ -229,7 +245,8 @@ def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw'
     proc = subprocess.Popen(
         ['ros2', 'launch', 'smart_cart_behaviour', 'start_all.launch.py', 'gui:=false',
          f'follower:={follower}', f'random_people:={str(random_people).lower()}',
-         f'person_filter:={person_filter}', f'drive:={drive}', f'nlos:={nlos}'],
+         f'person_filter:={person_filter}', f'drive:={drive}', f'nlos:={nlos}',
+         f'sensor_layout:={layout}', f'basket_load:={str(load).lower()}'],
         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -241,11 +258,13 @@ def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw'
 
 
 def run(follower, route, random_people=True, dropout=0.0, person_filter='rw',
-        drive='gz', nlos=0.0):
+        drive='gz', nlos=0.0, layout='basket', load=False):
     dropout_sec = dropout
     os.makedirs(LOG_DIR, exist_ok=True)
     sim_log = open(os.path.join(LOG_DIR, f'{follower}_{route}_sim.log'), 'w')
-    sim = start_sim(sim_log, follower, random_people, person_filter, drive, nlos)
+    sim = start_sim(sim_log, follower, random_people, person_filter, drive, nlos,
+                    layout, load)
+    lowbox_placed = route != 'lowbox'
     time.sleep(3)
     waypoints = ROUTES[route]
     if route == 'crossing':
@@ -273,6 +292,13 @@ def run(follower, route, random_people=True, dropout=0.0, person_filter='rw',
             rclpy.spin_once(n, timeout_sec=0.05)
             if wp < len(waypoints) and n.walk_to(*waypoints[wp]):
                 wp += 1
+            if not lowbox_placed and n.person[0] > LOWBOX_AFTER_X:
+                subprocess.Popen(['ros2', 'run', 'ros_gz_sim', 'create', '-name', 'lowbox',
+                                  '-string', LOWBOX_SDF, '-x', str(LOWBOX[0]),
+                                  '-y', str(LOWBOX[1]), '-z', '0.15'],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                lowbox_placed = True
+                print(f'  t={time.monotonic() - t0:5.1f}s low box placed', flush=True)
             # UWB silent while the user turns round the end of the shelf
             if dropout and n.person[1] > DROPOUT_AT_Y:
                 n.dropout_pub.publish(Float32(data=dropout))
@@ -326,6 +352,8 @@ def run(follower, route, random_people=True, dropout=0.0, person_filter='rw',
         shutil.copy(sim_log.name, kept)
         print(f'  log: {os.path.relpath(kept, ROOT)}', flush=True)
 
+    if route == 'lowbox':
+        boxes = boxes + [LOWBOX]
     gaps = [clearance(c, boxes) for _, c, _ in trace]
     dt = 0.05
     stuck, stuck_from = 0.0, None
@@ -361,7 +389,7 @@ def run(follower, route, random_people=True, dropout=0.0, person_filter='rw',
     return dict(
         follower=follower, route=route, trace=trace, peds=peds,
         random_people=random_people, dropout=dropout_sec, person_filter=person_filter,
-        drive=drive, nlos=nlos,
+        drive=drive, nlos=nlos, layout=layout, load=load,
         mpc_fallbacks=log_text.count('[MPC] OSQP'),
         min_ped=min(ped_dists, default=math.inf),
         min_user=min(person_gap(c, p) for _, c, p in trace),
@@ -417,6 +445,8 @@ def plot(results):
             title += f", NLOS +{r['nlos']:.2f} m"
         if r['drive'] != 'gz':
             title += f", {r['drive']}"
+        if r['layout'] != 'basket' or r['load']:
+            title += f", {r['layout']}{' + load' if r['load'] else ''}"
         ax.set_title(title, fontsize=9)
         ax.legend(loc='lower right', fontsize=8)
     fig.tight_layout()
@@ -431,6 +461,10 @@ def plot(results):
         out = out.replace('.png', '_nlos.png')
     if results[0]['drive'] != 'gz':
         out = out.replace('.png', f"_{results[0]['drive']}.png")
+    if results[0]['layout'] != 'basket':
+        out = out.replace('.png', f"_{results[0]['layout']}.png")
+    if results[0]['load']:
+        out = out.replace('.png', '_load.png')
     if len(results) == 1:
         out = out.replace('.png', f"_{results[0]['follower']}.png")
     fig.savefig(out, dpi=130)
@@ -466,8 +500,15 @@ def main():
         i = args.index('--drive')
         drive = args[i + 1]
         del args[i:i + 2]
+    layout = 'basket'
+    if '--layout' in args:
+        i = args.index('--layout')
+        layout = args[i + 1]
+        del args[i:i + 2]
+    load = '--load' in args
+    args = [a for a in args if a != '--load']
     followers = args or ['direct', 'breadcrumb']
-    results = [run(f, route, random_people, dropout, person_filter, drive, nlos)
+    results = [run(f, route, random_people, dropout, person_filter, drive, nlos, layout, load)
                for f in followers]
     print(f"{'follower':<11} {'reached':>7} {'min gap':>8} {'touch s':>8} "
           f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped gap':>8} "

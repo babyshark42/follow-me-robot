@@ -13,6 +13,19 @@
   <xacro:arg name="drive" default="gz"/>
   <xacro:arg name="controllers_file" default=""/>
 
+  <!-- Sensor layout:
+       basket (default, all README results up to 6.9): LiDAR inside the
+         front of the basket, 0.425 m above the floor, 360 deg; two
+         ultrasonic sensors in the front bumper.
+       bumper: LiDAR in the front bumper, 0.25 m above the floor, 270 deg
+         (goods in the basket cannot block it, sees low objects); the two
+         ultrasonic sensors move to the rear corners and look backwards
+         (the only sensing behind the cart).
+       basket_load: a box of goods in the basket (shows what it hides). -->
+  <xacro:arg name="sensor_layout" default="basket"/>
+  <xacro:arg name="basket_load" default="false"/>
+  <xacro:property name="bumper" value="${'$(arg sensor_layout)' == 'bumper'}"/>
+
   <!-- ================================================ -->
   <!-- PROPERTIES                                       -->
   <!-- Physics: v1 proven values (separation, radius)   -->
@@ -461,11 +474,18 @@
     </inertial>
   </link>
 
-  <!-- v1 LiDAR position: above base top, clear of basket -->
+  <!-- basket: v1 position, just inside the basket's front wall, 2.5 cm
+       above the basket floor (base top). bumper: in front of the body
+       (front face x = 0.35, drum radius 0.04), 0.25 m above the floor -->
   <joint name="lidar_joint" type="fixed">
     <parent link="base_link"/>
     <child  link="lidar_link"/>
-    <origin xyz="0.25 0 0.20" rpy="0 0 0"/>
+    <xacro:if value="${bumper}">
+      <origin xyz="0.40 0 0.025" rpy="0 0 0"/>
+    </xacro:if>
+    <xacro:unless value="${bumper}">
+      <origin xyz="0.25 0 0.20" rpy="0 0 0"/>
+    </xacro:unless>
   </joint>
 
   <gazebo reference="lidar_link">
@@ -478,10 +498,18 @@
       <lidar>
         <scan>
           <horizontal>
-            <samples>360</samples>
-            <resolution>1</resolution>
-            <min_angle>-3.14159265</min_angle>
-            <max_angle>3.14159265</max_angle>
+            <xacro:if value="${bumper}">
+              <samples>271</samples>
+              <resolution>1</resolution>
+              <min_angle>-2.35619449</min_angle>
+              <max_angle>2.35619449</max_angle>
+            </xacro:if>
+            <xacro:unless value="${bumper}">
+              <samples>360</samples>
+              <resolution>1</resolution>
+              <min_angle>-3.14159265</min_angle>
+              <max_angle>3.14159265</max_angle>
+            </xacro:unless>
           </horizontal>
         </scan>
         <range>
@@ -501,7 +529,7 @@
   <!-- ================================================ -->
   <!-- ULTRASONIC SENSORS - v2 visual, v1 position     -->
   <!-- ================================================ -->
-  <xacro:macro name="ultrasonic" params="name y_offset">
+  <xacro:macro name="ultrasonic" params="name x y yaw">
     <link name="${name}_us_link">
       <!-- Housing block -->
       <visual>
@@ -528,8 +556,7 @@
     <joint name="${name}_us_joint" type="fixed">
       <parent link="base_link"/>
       <child  link="${name}_us_link"/>
-      <!-- v1 position -->
-      <origin xyz="0.36 ${y_offset} 0.05" rpy="0 0 0"/>
+      <origin xyz="${x} ${y} 0.05" rpy="0 0 ${yaw}"/>
     </joint>
     <gazebo reference="${name}_us_link">
       <sensor name="${name}_ultrasonic" type="gpu_lidar">
@@ -556,8 +583,33 @@
     </gazebo>
   </xacro:macro>
 
-  <xacro:ultrasonic name="left"  y_offset=" 0.10"/>
-  <xacro:ultrasonic name="right" y_offset="-0.10"/>
+  <xacro:if value="${bumper}">
+    <xacro:ultrasonic name="rear_left"  x="-0.36" y=" 0.15" yaw="${pi}"/>
+    <xacro:ultrasonic name="rear_right" x="-0.36" y="-0.15" yaw="${pi}"/>
+  </xacro:if>
+  <xacro:unless value="${bumper}">
+    <xacro:ultrasonic name="left"  x="0.36" y=" 0.10" yaw="0"/>
+    <xacro:ultrasonic name="right" x="0.36" y="-0.10" yaw="0"/>
+  </xacro:unless>
+
+  <!-- Goods in the basket (basket_load:=true): visual only, like the
+       basket - gpu_lidar renders visuals, so it blocks the LiDAR as real
+       goods would, without changing the cart's mass or collisions -->
+  <xacro:if value="$(arg basket_load)">
+    <link name="load_link">
+      <visual>
+        <geometry><box size="0.45 0.30 0.20"/></geometry>
+        <material name="load_orange">
+          <color rgba="0.85 0.55 0.20 1"/>
+        </material>
+      </visual>
+    </link>
+    <joint name="load_joint" type="fixed">
+      <parent link="basket_link"/>
+      <child  link="load_link"/>
+      <origin xyz="0 0 ${-basket_height/2 + 0.10}" rpy="0 0 0"/>
+    </joint>
+  </xacro:if>
 
   <!-- ================================================ -->
   <!-- DIFFERENTIAL DRIVE PLUGIN - v1 proven values    -->

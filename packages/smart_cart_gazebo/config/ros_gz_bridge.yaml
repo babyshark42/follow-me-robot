@@ -43,6 +43,20 @@
   gz_type_name:   gz.msgs.LaserScan
   direction: GZ_TO_ROS
 
+# sensor_layout:=bumper - ultrasonic at the rear corners, looking back
+# (silent with the default layout)
+- ros_topic_name: /ultrasonic/rear_left
+  gz_topic_name:  /ultrasonic/rear_left
+  ros_type_name:  sensor_msgs/msg/LaserScan
+  gz_type_name:   gz.msgs.LaserScan
+  direction: GZ_TO_ROS
+
+- ros_topic_name: /ultrasonic/rear_right
+  gz_topic_name:  /ultrasonic/rear_right
+  ros_type_name:  sensor_msgs/msg/LaserScan
+  gz_type_name:   gz.msgs.LaserScan
+  direction: GZ_TO_ROS
+
 
 # ── Smart cart odometry + TF ──────────────────────────────────────────
 - ros_topic_name: /odom

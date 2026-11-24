@@ -514,3 +514,53 @@ def test_mpc_follower_tracks_the_trail():
         assert max(node._tracker.last_info['w']) > 0.15
     finally:
         node.destroy_node()
+
+
+# ── Sensor layout (sensor_layout:=bumper) ────────────────────────────────
+
+def test_safety_measures_from_the_same_point_with_the_lidar_in_the_bumper():
+    # Same obstacle 0.55 m ahead of base_link x = 0.25: the bumper LiDAR
+    # (x = 0.40) reads 0.40 m, but the zone must still be the 50 % one
+    node = ObstacleStopNode()
+    try:
+        node._lidar_offset = 0.40 - 0.25
+        node._lidar_cb(scan({0: 0.40}))
+        assert node._closest_obstacle() == pytest.approx(0.55)
+    finally:
+        node.destroy_node()
+
+
+def test_safety_backs_up_only_when_the_rear_is_clear():
+    node = ObstacleStopNode()
+    try:
+        node._cmd_pub = Capture()
+        node._rear_sensors = True
+        now = node._now()
+        node._readings = {'lidar': (0.3, now)}         # blocked in front
+        back = Twist(linear=Vector3(x=-0.2))
+        node._rear = {'rear_left': (1.0, now), 'rear_right': (1.0, now)}
+        node._cmd_cb(back)
+        assert node._cmd_pub.msg.linear.x == pytest.approx(-0.2)
+        node._rear = {'rear_left': (1.0, now), 'rear_right': (0.2, now)}
+        node._cmd_cb(back)
+        assert node._cmd_pub.msg.linear.x == 0.0       # someone right behind
+        node._rear = {'rear_left': (1.0, now)}         # one sensor silent
+        node._cmd_cb(back)
+        assert node._cmd_pub.msg.linear.x == 0.0
+    finally:
+        node.destroy_node()
+
+
+def test_partial_scan_does_not_wrap_round():
+    # 271 beams over 270 deg: the first and the last beam are not neighbours,
+    # so a near hit on the last beam must not hide the end of an object on
+    # the first one
+    ranges = np.full(271, np.inf)
+    ranges[0:3] = 2.0                                   # small object at -135 deg
+    ranges[270] = 0.5
+    angles = -2.356 + np.arange(271) * math.radians(1)
+    hx, hy = ranges * np.cos(angles), ranges * np.sin(angles)
+    valid = np.isfinite(ranges)
+    wrapped = FollowMeBreadcrumbNode._small_objects(ranges, hx, hy, valid, wrap=True)
+    partial = FollowMeBreadcrumbNode._small_objects(ranges, hx, hy, valid, wrap=False)
+    assert not wrapped[0] and partial[0]

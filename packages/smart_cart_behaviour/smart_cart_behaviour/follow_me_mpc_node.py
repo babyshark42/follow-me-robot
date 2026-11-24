@@ -97,7 +97,8 @@ class FollowMeMpcNode(FollowMeBreadcrumbNode):
             return None
         _, ranges, hx, hy, valid = hits
         near = valid & (np.hypot(hx, hy) < OBSTACLE_RANGE_M)
-        people = self._small_objects(ranges, hx, hy, valid) | self._moved(hx, hy, near)
+        people = (self._small_objects(ranges, hx, hy, valid, self._scan_wraps()) |
+                  self._moved(hx, hy, near))
         shelves = near & ~people
         return np.column_stack((hx[shelves], hy[shelves]))
 
