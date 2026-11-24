@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Worked-example figures for the equations in README section 5. Every number
-comes from the constants in the code (uwb_filter_node, follow_me_breadcrumb_node,
+comes from the constants in the code (person_filter, follow_me_breadcrumb_node,
 obstacle_stop_node), so the figures match what the cart does.
 
     python3 docs/figures/make_equation_figures.py
@@ -24,7 +24,7 @@ ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 MEDIA = os.path.join(ROOT, 'docs', 'media')
 sys.path.insert(0, os.path.join(ROOT, 'packages', 'smart_cart_navigation'))
 sys.path.insert(0, os.path.join(ROOT, 'packages', 'smart_cart_behaviour'))
-from smart_cart_navigation.uwb_filter_node import ANCHORS  # noqa: E402
+from smart_cart_navigation.person_filter import ANCHORS  # noqa: E402
 from smart_cart_behaviour import follow_me_breadcrumb_node as fb  # noqa: E402
 from smart_cart_behaviour import obstacle_stop_node as osn  # noqa: E402
 

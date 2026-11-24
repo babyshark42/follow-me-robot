@@ -190,7 +190,7 @@
      "name": "p2",
      "type": "string",
      "defaultValue": "",
-     "description": "follow_distance, max_speed (declared, unused)"
+     "description": "/nav/current_mode = heartbeat for the followers"
     }
    ],
    "visual": {
@@ -253,7 +253,7 @@
      "name": "p1",
      "type": "string",
      "defaultValue": "",
-     "description": "ground truth first, wheel odom = fallback"
+     "description": "nlos_bias_m: extra range behind shelves (0 = off)"
     }
    ],
    "visual": {
@@ -273,7 +273,7 @@
    "executable": "follow_me_breadcrumb_node.py",
    "nodeName": "follow_me_breadcrumb_node",
    "namespaceOverride": null,
-   "description": "Trilateration + Kalman2D (odom) + trail following + LiDAR avoidance",
+   "description": "Trilateration + Kalman (odom) + trail tracking (P or MPC) + LiDAR avoidance",
    "language": "python",
    "parameters": [
     {
@@ -281,21 +281,21 @@
      "name": "p0",
      "type": "string",
      "defaultValue": "",
-     "description": "trail crumbs 0.4 m, carrot 0.8 m, hold 1.2/1.6 m"
+     "description": "config/follower.yaml: hold 1.2/1.6 m, caution 0.3 m/s, ..."
     },
     {
      "id": "param_5_1",
      "name": "p1",
      "type": "string",
      "defaultValue": "",
-     "description": "caution 0.3 m/s, wait 2 s then turn (constants)"
+     "description": "TF odom->base_link, base_link->lidar_link"
     },
     {
      "id": "param_5_2",
      "name": "p2",
      "type": "string",
      "defaultValue": "",
-     "description": "follower:=direct runs follow_me_node instead"
+     "description": "follower:=mpc (QP/OSQP) or :=direct instead"
     }
    ],
    "visual": {
@@ -330,7 +330,7 @@
      "name": "p1",
      "type": "string",
      "defaultValue": "",
-     "description": "LiDAR stale > 0.5 s -> hold (constants)"
+     "description": "LiDAR stale > 0.5 s -> hold still, no turning"
     }
    ],
    "visual": {
@@ -481,7 +481,7 @@
    "role": "publisher",
    "name": "/nav/status",
    "nameScope": "absolute",
-   "interface": "std_msgs/msg/String",
+   "interface": "smart_cart_interfaces/msg/NavStatus",
    "note": "@2Hz"
   },
   {
@@ -499,7 +499,7 @@
    "role": "subscriber",
    "name": "/uwb/distances",
    "nameScope": "absolute",
-   "interface": "std_msgs/msg/Float32MultiArray",
+   "interface": "smart_cart_interfaces/msg/UwbRanges",
    "note": ""
   },
   {
@@ -535,8 +535,8 @@
    "role": "publisher",
    "name": "/uwb/distances",
    "nameScope": "absolute",
-   "interface": "std_msgs/msg/Float32MultiArray",
-   "note": "@20Hz"
+   "interface": "smart_cart_interfaces/msg/UwbRanges",
+   "note": "@20Hz, stamped"
   },
   {
    "id": "ep_13",
@@ -634,25 +634,25 @@
    "role": "subscriber",
    "name": "/uwb/distances",
    "nameScope": "absolute",
-   "interface": "std_msgs/msg/Float32MultiArray",
+   "interface": "smart_cart_interfaces/msg/UwbRanges",
    "note": ""
   },
   {
    "id": "ep_24",
    "nodeId": "node_5",
    "role": "subscriber",
-   "name": "/odom",
+   "name": "/scan",
    "nameScope": "absolute",
-   "interface": "nav_msgs/msg/Odometry",
+   "interface": "sensor_msgs/msg/LaserScan",
    "note": ""
   },
   {
    "id": "ep_25",
    "nodeId": "node_5",
    "role": "subscriber",
-   "name": "/scan",
+   "name": "/tf",
    "nameScope": "absolute",
-   "interface": "sensor_msgs/msg/LaserScan",
+   "interface": "tf2_msgs/msg/TFMessage",
    "note": ""
   },
   {
@@ -662,7 +662,7 @@
    "name": "/cmd_vel",
    "nameScope": "absolute",
    "interface": "geometry_msgs/msg/Twist",
-   "note": "per /cmd_vel_raw msg"
+   "note": "@20Hz (Stamped: ros2_control)"
   },
   {
    "id": "ep_27",

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Design -> model -> estimation -> control flow with the equations used in
-each step. Values match the code (URDF, uwb_simulator_node, uwb_filter_node,
+each step. Values match the code (URDF, uwb_simulator_node, person_filter,
 follow_me_breadcrumb_node, obstacle_stop_node).
 
     python3 docs/figures/make_design_flow.py   -> docs/media/design_flow.png
@@ -33,7 +33,7 @@ STAGES = [
       r'$\qquad$ person in the cart frame',
       r'$d_i = \Vert\mathbf{p} - \mathbf{a}_i\Vert + 0.02 + n_i, \quad n_i \sim \mathcal{N}(0,\ 0.08^2),'
       r' \quad i = 0, \ldots, 3$']),
-    ('3  ESTIMATION', 'where is the person', '#00a383', 'follow_me_breadcrumb_node, uwb_filter_node',
+    ('3  ESTIMATION', 'where is the person', '#00a383', 'follow_me_breadcrumb_node, person_filter',
      [r'$2(\mathbf{a}_i - \mathbf{a}_0)^{T}\mathbf{p} = d_0^2 - d_i^2 + \Vert\mathbf{a}_i\Vert^2'
       r' - \Vert\mathbf{a}_0\Vert^2 \ \ (i = 1, \ldots, 3) \quad\Rightarrow\quad'
       r' \mathbf{z} = (A^{T}A)^{-1}A^{T}\mathbf{b}$',
