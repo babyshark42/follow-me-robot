@@ -1,0 +1,46 @@
+# ros2_control drive (launch arg drive:=ros2_control). Limits match the gz
+# DiffDrive plugin used by default (smart_cart.urdf.xacro), so the two drive
+# layers behave the same for the followers.
+controller_manager:
+  ros__parameters:
+    update_rate: 50            # Hz
+    use_sim_time: true
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    diff_drive_controller:
+      type: diff_drive_controller/DiffDriveController
+
+diff_drive_controller:
+  ros__parameters:
+    use_sim_time: true
+    left_wheel_names: ["front_left_wheel_joint"]
+    right_wheel_names: ["front_right_wheel_joint"]
+    wheel_separation: 0.54
+    wheel_radius: 0.075
+    # The wheel joints spin about -z of the wheel frame (URDF axis 0 0 -1)
+    left_wheel_radius_multiplier: 1.0
+    right_wheel_radius_multiplier: 1.0
+
+    odom_frame_id: odom
+    base_frame_id: base_link
+    enable_odom_tf: true
+    publish_rate: 20.0
+    pose_covariance_diagonal: [0.001, 0.001, 1000000.0, 1000000.0, 1000000.0, 0.01]
+    twist_covariance_diagonal: [0.001, 0.001, 1000000.0, 1000000.0, 1000000.0, 0.01]
+
+    cmd_vel_timeout: 0.5       # s, stop if obstacle_stop_node goes quiet
+
+    linear.x.has_velocity_limits: true
+    linear.x.max_velocity: 1.2
+    linear.x.min_velocity: -1.2
+    linear.x.has_acceleration_limits: true
+    linear.x.max_acceleration: 1.0
+    linear.x.min_acceleration: -1.0
+    angular.z.has_velocity_limits: true
+    angular.z.max_velocity: 2.0
+    angular.z.min_velocity: -2.0
+    angular.z.has_acceleration_limits: true
+    angular.z.max_acceleration: 2.0
+    angular.z.min_acceleration: -2.0

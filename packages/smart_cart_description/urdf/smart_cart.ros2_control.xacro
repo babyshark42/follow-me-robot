@@ -1,0 +1,54 @@
+<?xml version="1.0"?>
+<!--
+  ros2_control drive for the Smart Cart (launch arg drive:=ros2_control).
+  Replaces the gz DiffDrive + JointStatePublisher plugins:
+    gz_ros2_control (GazeboSimSystem) -> controller_manager ->
+      diff_drive_controller   /diff_drive_controller/cmd_vel (TwistStamped) -> front wheels,
+                              odom -> base_link TF and /odom
+      joint_state_broadcaster /joint_states (all four wheels)
+  Rear wheels are passive (state only), like casters.
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <xacro:macro name="smart_cart_ros2_control" params="controllers_file">
+
+    <ros2_control name="SmartCartDrive" type="system">
+      <hardware>
+        <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+      </hardware>
+      <xacro:macro name="driven_wheel" params="name">
+        <joint name="${name}_wheel_joint">
+          <command_interface name="velocity">
+            <param name="min">-20</param>
+            <param name="max">20</param>
+          </command_interface>
+          <state_interface name="position"/>
+          <state_interface name="velocity"/>
+        </joint>
+      </xacro:macro>
+      <xacro:macro name="passive_wheel" params="name">
+        <joint name="${name}_wheel_joint">
+          <state_interface name="position"/>
+          <state_interface name="velocity"/>
+        </joint>
+      </xacro:macro>
+      <xacro:driven_wheel  name="front_left"/>
+      <xacro:driven_wheel  name="front_right"/>
+      <xacro:passive_wheel name="rear_left"/>
+      <xacro:passive_wheel name="rear_right"/>
+    </ros2_control>
+
+    <gazebo>
+      <plugin filename="gz_ros2_control-system"
+              name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+        <parameters>${controllers_file}</parameters>
+        <ros>
+          <remapping>/diff_drive_controller/odom:=/odom</remapping>
+          <remapping>/diff_drive_controller/tf_odometry:=/tf</remapping>
+        </ros>
+      </plugin>
+    </gazebo>
+
+  </xacro:macro>
+
+</robot>

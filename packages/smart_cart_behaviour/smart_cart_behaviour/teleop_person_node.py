@@ -36,18 +36,19 @@ Two-phase key-timeout to handle the OS key-repeat initial delay (~500 ms):
   ESC / Ctrl+C   Quit
 """
 
-import sys
+import math
 import select
-import tty
+import sys
 import termios
 import threading
 import time
-import math
-import rclpy
-from rclpy.node import Node
+import tty
+
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
-from std_msgs.msg import String, Int32
+import rclpy
+from rclpy.node import Node
+from std_msgs.msg import Int32, String
 from std_srvs.srv import Trigger
 
 
@@ -82,8 +83,8 @@ OBSTACLES = [
     (  -7.10,  -6.90,  2.00,   5.00),  # front_wall_left  pose=(-7.0, 3.5) size=(0.2,3.0)
     (  -7.10,  -6.90, -5.00,  -2.00),  # front_wall_right pose=(-7.0,-3.5)
     # Perimeter shelves
-    (  -3.01,  11.01,  4.295,  4.705), # perim_shelf_left  pose=(4.0, 4.5) size=(14.02,0.41)
-    (  -3.01,  11.01, -4.705, -4.295), # perim_shelf_right pose=(4.0,-4.5)
+    (  -3.01,  11.01,  4.295,  4.705),  # perim_shelf_left  pose=(4.0, 4.5) size=(14.02,0.41)
+    (  -3.01,  11.01, -4.705, -4.295),  # perim_shelf_right pose=(4.0,-4.5)
     # Main aisle shelves
     (   1.49,   5.51,  1.27,   1.73),  # shelf_A_left  pose=(3.5, 1.5) size=(4.02,0.46)
     (   1.49,   5.51, -1.73,  -1.27),  # shelf_A_right pose=(3.5,-1.5)
@@ -294,8 +295,8 @@ class TeleopPersonNode(Node):
         # Remote buttons — single press
         if key in REMOTE_BUTTONS:
             label, number, nav_mode = REMOTE_BUTTONS[key]
-            btn_msg   = String(); btn_msg.data   = label
-            btn_i_msg = Int32();  btn_i_msg.data = number
+            btn_msg   = String(data=label)
+            btn_i_msg = Int32(data=number)
             self._btn_pub.publish(btn_msg)
             self._btn_i_pub.publish(btn_i_msg)
             client = self._mode_srv[nav_mode]

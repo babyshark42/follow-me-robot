@@ -6,8 +6,18 @@ Single command: ros2 launch smart_cart_behaviour start_all.launch.py
 Headless (no Gazebo window, no RViz):
   ros2 launch smart_cart_behaviour start_all.launch.py gui:=false
 
-Follow controller (default breadcrumb = follow the user's trail):
-  ros2 launch smart_cart_behaviour start_all.launch.py follower:=direct
+Follow controller (default breadcrumb = follow the user's trail with a
+P controller; mpc = same trail tracked by model predictive control;
+direct = drive straight at the user):
+  ros2 launch smart_cart_behaviour start_all.launch.py follower:=mpc
+Tuning: config/follower.yaml (ROS parameters of the follower node)
+
+Drive layer (default gz = gz-sim DiffDrive plugin; ros2_control =
+diff_drive_controller through gz_ros2_control):
+  ros2 launch smart_cart_behaviour start_all.launch.py drive:=ros2_control
+
+UWB blocked by shelves (non line of sight, extra range in metres):
+  ros2 launch smart_cart_behaviour start_all.launch.py nlos:=0.3
 
 Without the 3 random pedestrians (controlled tests):
   ros2 launch smart_cart_behaviour start_all.launch.py random_people:=false
@@ -26,15 +36,15 @@ Controls:
 """
 
 import os
-import xacro
+
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import (DeclareLaunchArgument, IncludeLaunchDescription,
-                            TimerAction, LogInfo)
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, TimerAction
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import EqualsSubstitution, LaunchConfiguration, PythonExpression
+from launch.substitutions import Command, EqualsSubstitution, LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 # ── Random pedestrian config - spawns are used by both Gazebo and the ROS node
@@ -56,9 +66,10 @@ def generate_launch_description():
     person_sdf_file = os.path.join(gz_pkg,   'models', 'person_actor.sdf')
     rp_sdf_file     = os.path.join(gz_pkg,   'models', 'random_person.sdf')
     bridge_config   = os.path.join(gz_pkg,   'config', 'ros_gz_bridge.yaml')
+    controllers     = os.path.join(gz_pkg,   'config', 'controllers.yaml')
     rviz_config     = os.path.join(gz_pkg,   'config', 'smart_cart.rviz')
-
-    robot_urdf = xacro.process_file(xacro_file).toxml()
+    follower_config = os.path.join(get_package_share_directory('smart_cart_behaviour'),
+                                   'config', 'follower.yaml')
 
     # Read the single SDF template once; substitute model name at spawn time
     with open(rp_sdf_file, 'r') as f:
@@ -72,6 +83,14 @@ def generate_launch_description():
     follower = LaunchConfiguration('follower')
     random_people = LaunchConfiguration('random_people')
     person_filter = LaunchConfiguration('person_filter')
+    drive = LaunchConfiguration('drive')
+    nlos = LaunchConfiguration('nlos')
+    use_ros2_control = EqualsSubstitution(drive, 'ros2_control')
+
+    robot_urdf = ParameterValue(
+        Command(['xacro ', xacro_file, ' drive:=', drive,
+                 ' controllers_file:=', controllers]),
+        value_type=str)
 
     return LaunchDescription([
 
@@ -80,9 +99,19 @@ def generate_launch_description():
             description='false = Gazebo server only (headless) and no RViz'),
 
         DeclareLaunchArgument(
-            'follower', default_value='breadcrumb', choices=['breadcrumb', 'direct'],
-            description='breadcrumb = follow the user\'s trail, '
+            'follower', default_value='breadcrumb', choices=['breadcrumb', 'mpc', 'direct'],
+            description="breadcrumb = follow the user's trail (P control), "
+                        'mpc = follow the trail with MPC, '
                         'direct = drive straight at the user'),
+
+        DeclareLaunchArgument(
+            'drive', default_value='gz', choices=['gz', 'ros2_control'],
+            description='gz = gz-sim DiffDrive plugin, '
+                        'ros2_control = diff_drive_controller via gz_ros2_control'),
+
+        DeclareLaunchArgument(
+            'nlos', default_value='0.0',
+            description='UWB range added when a shelf blocks anchor -> tag [m] (0 = off)'),
 
         DeclareLaunchArgument(
             'random_people', default_value='true',
@@ -176,7 +205,10 @@ def generate_launch_description():
             ],
         ]),
 
-        # ── t=9  ROS-Gz bridge ───────────────────────────────────────────
+        # ── t=9  ROS-Gz bridge (+ ros2_control controllers) ──────────────
+        # With drive:=ros2_control the gz /odom, /tf, /joint_states, /cmd_vel
+        # topics of the bridge stay silent (no DiffDrive plugin); the
+        # controllers publish /odom, /tf and /joint_states instead
         TimerAction(period=9.0, actions=[
             LogInfo(msg='[3/5] Starting ROS-Gz bridge...'),
             Node(
@@ -184,6 +216,15 @@ def generate_launch_description():
                 name='ros_gz_bridge', output='screen',
                 parameters=[{'config_file': bridge_config}],
             ),
+            *[
+                Node(
+                    package='controller_manager', executable='spawner',
+                    arguments=[ctrl, '--controller-manager-timeout', '60'],
+                    output='screen',
+                    condition=IfCondition(use_ros2_control),
+                )
+                for ctrl in ('joint_state_broadcaster', 'diff_drive_controller')
+            ],
         ]),
 
         # ── t=10  All ROS 2 nodes ────────────────────────────────────────
@@ -196,7 +237,10 @@ def generate_launch_description():
                 executable='obstacle_stop_node',
                 name='obstacle_stop_node',
                 output='screen',
-                parameters=[{'use_sim_time': True}],
+                parameters=[{
+                    'use_sim_time': True,
+                    'stamped_output': ParameterValue(use_ros2_control, value_type=bool),
+                }],
             ),
 
             # Follow-Me: one of the two controllers (launch arg `follower`)
@@ -205,8 +249,18 @@ def generate_launch_description():
                 executable='follow_me_breadcrumb_node',
                 name='follow_me_breadcrumb_node',
                 output='screen',
-                parameters=[{'use_sim_time': True, 'person_filter': person_filter}],
+                parameters=[follower_config,
+                            {'use_sim_time': True, 'person_filter': person_filter}],
                 condition=IfCondition(EqualsSubstitution(follower, 'breadcrumb')),
+            ),
+            Node(
+                package='smart_cart_behaviour',
+                executable='follow_me_mpc_node',
+                name='follow_me_mpc_node',
+                output='screen',
+                parameters=[follower_config,
+                            {'use_sim_time': True, 'person_filter': person_filter}],
+                condition=IfCondition(EqualsSubstitution(follower, 'mpc')),
             ),
             Node(
                 package='smart_cart_behaviour',
@@ -226,8 +280,6 @@ def generate_launch_description():
                 parameters=[{
                     'use_sim_time':    False,
                     'mode':            'idle',
-                    'follow_distance': 1.0,
-                    'max_speed':       0.8,
                     'target_timeout':  5.0,
                 }],
             ),
@@ -254,7 +306,11 @@ def generate_launch_description():
                 executable='uwb_simulator_node',
                 name='uwb_simulator_node',
                 output='screen',
-                parameters=[{'use_sim_time': True}],
+                parameters=[{
+                    'use_sim_time': True,
+                    'nlos_bias_m': ParameterValue(nlos, value_type=float),
+                    'world_file': world_file,
+                }],
             ),
         ]),
 
@@ -263,8 +319,7 @@ def generate_launch_description():
             Node(
                 package='rviz2', executable='rviz2', name='rviz2',
                 output='screen',
-                arguments=['-d', rviz_config]
-                    if os.path.exists(rviz_config) else [],
+                arguments=['-d', rviz_config] if os.path.exists(rviz_config) else [],
                 parameters=[{'use_sim_time': True}],
                 condition=IfCondition(gui),
             ),

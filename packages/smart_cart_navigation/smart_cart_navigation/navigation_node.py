@@ -30,21 +30,30 @@ Services (std_srvs/Trigger: success + message)
 
 Topics
 ------
-  Sub: /uwb/distances     Float32MultiArray - UWB tag seen = target visible
+  Sub: /uwb/distances     smart_cart_interfaces/UwbRanges - tag heard = target visible
   Sub: /odom              Odometry   - track cart distance
-  Pub: /nav/current_mode  String     - current mode (2 Hz + on every change)
-  Pub: /nav/status        String     - human-readable status (2 Hz)
+  Pub: /nav/current_mode  String     - current mode (2 Hz + on every change);
+                                       the followers also use it as a heartbeat
+  Pub: /nav/status        smart_cart_interfaces/NavStatus (2 Hz)
   Pub: /cmd_vel_raw       Twist      - zero velocity in STOP/IDLE
+
+Parameters
+----------
+  mode            start mode (idle)
+  target_timeout  s without UWB in FOLLOW before falling back to IDLE (5.0)
+
 """
 
 import math
+
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 import rclpy
 import rclpy.clock
 from rclpy.node import Node
-from nav_msgs.msg import Odometry
-from geometry_msgs.msg import Twist
+from smart_cart_interfaces.msg import NavStatus, UwbRanges
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
-from std_msgs.msg import String, Float32MultiArray
 
 
 MODE_IDLE   = 'IDLE'
@@ -63,14 +72,10 @@ class NavigationNode(Node):
 
         # ── Parameters ───────────────────────────────────────────────────
         self.declare_parameter('mode',            'idle')
-        self.declare_parameter('follow_distance', 1.0)
-        self.declare_parameter('max_speed',       0.8)
         self.declare_parameter('target_timeout',  5.0)
 
         raw_mode       = self.get_parameter('mode').value.upper()
         self._mode     = raw_mode if raw_mode in VALID_MODES else MODE_IDLE
-        self._follow_d = self.get_parameter('follow_distance').value
-        self._max_spd  = self.get_parameter('max_speed').value
         self._timeout  = self.get_parameter('target_timeout').value
 
         # ── State  (use ROS clock - compatible with use_sim_time) ────────
@@ -84,11 +89,11 @@ class NavigationNode(Node):
 
         # ── Subscriptions ────────────────────────────────────────────────
         self.create_subscription(Odometry,  '/odom',         self._odom_cb,     10)
-        self.create_subscription(Float32MultiArray, '/uwb/distances', self._uwb_nav_cb, 10)
+        self.create_subscription(UwbRanges, '/uwb/distances', self._uwb_nav_cb, 10)
 
         # ── Publishers ───────────────────────────────────────────────────
         self._mode_pub   = self.create_publisher(String, '/nav/current_mode', 10)
-        self._status_pub = self.create_publisher(String, '/nav/status',       10)
+        self._status_pub = self.create_publisher(NavStatus, '/nav/status',    10)
         self._cmd_pub    = self.create_publisher(Twist,  '/cmd_vel_raw',      10)
 
         # ── Services: one per mode ───────────────────────────────────────
@@ -117,10 +122,10 @@ class NavigationNode(Node):
     # ════════════════════════════════════════════════════════════════════
     # LiDAR is not used here: any shelf in front would look like a person
     # and keep the watchdog alive forever.
+
     def _uwb_nav_cb(self, msg):
         """Keep watchdog alive as long as UWB tag is visible."""
-        if len(msg.data) >= 4:
-            self._last_target_sec = self.get_clock().now().nanoseconds / 1e9
+        self._last_target_sec = self.get_clock().now().nanoseconds / 1e9
 
     # ════════════════════════════════════════════════════════════════════
     # ODOMETRY CALLBACK  -  track distance travelled
@@ -164,14 +169,13 @@ class NavigationNode(Node):
         now_sec = self.get_clock().now().nanoseconds / 1e9
         self._target_visible = (now_sec - self._last_target_sec) < UWB_VISIBLE_SEC
 
-        tgt           = 'visible' if self._target_visible else 'not visible'
-        status_msg    = String()
-        status_msg.data = (
-            f'mode={self._mode} | target={tgt} | '
-            f'pos=({self._cart_x:.2f},{self._cart_y:.2f}) | '
-            f'dist={self._total_dist:.2f}m'
-        )
-        self._status_pub.publish(status_msg)
+        status = NavStatus()
+        status.mode               = self._mode
+        status.target_visible     = self._target_visible
+        status.cart_x             = float(self._cart_x)
+        status.cart_y             = float(self._cart_y)
+        status.distance_travelled = float(self._total_dist)
+        self._status_pub.publish(status)
 
         # Keep publishing zero in STOP/IDLE so cart cannot drift
         if self._mode in (MODE_STOP, MODE_IDLE):

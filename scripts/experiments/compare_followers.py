@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Compare the two follow controllers on the same route:
-follow_me_node (follower:=direct, straight at the person) and
-follow_me_breadcrumb_node (follower:=breadcrumb, along the person's trail).
+Compare the follow controllers on the same route:
+follow_me_node (follower:=direct, straight at the person),
+follow_me_breadcrumb_node (follower:=breadcrumb, along the person's trail,
+P control) and follow_me_mpc_node (follower:=mpc, along the trail, MPC).
 
     python3 scripts/experiments/compare_followers.py                    # both, uturn
     python3 scripts/experiments/compare_followers.py --route tight      # both, tight
@@ -10,6 +11,9 @@ follow_me_breadcrumb_node (follower:=breadcrumb, along the person's trail).
     python3 scripts/experiments/compare_followers.py --no-random        # no pedestrians
     python3 scripts/experiments/compare_followers.py --route tight --dropout 3   # UWB lost 3 s
     python3 scripts/experiments/compare_followers.py --filter cv breadcrumb     # constant-velocity Kalman
+    python3 scripts/experiments/compare_followers.py breadcrumb mpc --route walkback
+    python3 scripts/experiments/compare_followers.py --nlos 0.3 breadcrumb   # UWB NLOS
+    python3 scripts/experiments/compare_followers.py --drive ros2_control breadcrumb
 
 Each run starts its own headless simulation (start_all.launch.py
 gui:=false follower:=...). Routes (person waypoints, world frame):
@@ -19,6 +23,9 @@ gui:=false follower:=...). Routes (person waypoints, world frame):
   crossing  straight down the main aisle; random_person_3 is taken over by
          this script and walks across the aisle at x = 3.2 just after the
          user has passed, i.e. between the user and the cart
+  walkback  the user walks 4 m ahead, turns round and walks back past the
+         cart (1 m to its left) to behind where it started: the cart has
+         to turn round on the spot and follow the other way
 The test person waits when a random pedestrian is close ahead.
 
 Writes docs/media/follower_compare_<route>[_norandom].png and prints a
@@ -33,7 +40,6 @@ import signal
 import subprocess
 import sys
 import time
-import xml.etree.ElementTree as ET
 
 import rclpy
 from rclpy.node import Node
@@ -41,6 +47,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float32, String
 from std_srvs.srv import Trigger
+from smart_cart_navigation.world_boxes import load_boxes as _load_world_boxes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -54,7 +61,12 @@ ROUTES = {
     # test person, who has no avoidance, clips the shelf itself)
     'tight': [(5.85, -0.3), (5.85, 2.2), (1.5, 2.2)],
     'crossing': [(6.0, -0.3)],
+    # Starts at (-6, 0), cart at (-8, 0). Back along y = 1.0: 0.5 m between
+    # the user's body and the cart's side (the test person cannot avoid it)
+    'walkback': [(-2.0, 0.0), (-2.0, 1.0), (-9.5, 1.0)],
 }
+PLOT_VIEW = {'walkback': (-10.5, -1.0, -1.5, 2.5)}    # x0, x1, y0, y1
+DEFAULT_VIEW = (-1.0, 8.0, -1.5, 4.6)
 CROSSER = 'random_person_3'
 CROSS_FROM, CROSS_TO = (3.2, -0.95), (3.2, 1.0)   # clear of both shelves
 CROSS_AFTER_M = 0.5       # start crossing once the user is this far past x = 3.2
@@ -74,17 +86,7 @@ PERSON_R = 0.22           # body radius of the user and the pedestrians (torso)
 
 def load_boxes():
     """Obstacle boxes (cx, cy, sx, sy, yaw) a cart could hit, from the world SDF."""
-    boxes = []
-    for m in ET.parse(WORLD).getroot().iter('model'):
-        size = m.find('.//collision//box/size')
-        pose = (m.findtext('pose') or '0 0 0 0 0 0').split()
-        if size is None or m.get('name') == 'ground_plane':
-            continue
-        sx, sy, sz = map(float, size.text.split())
-        x, y, z, yaw = float(pose[0]), float(pose[1]), float(pose[2]), float(pose[5])
-        if z - sz / 2 < 0.5 and sz > 0.05:      # reaches down to cart height
-            boxes.append((x, y, sx, sy, yaw))
-    return boxes
+    return _load_world_boxes(WORLD)
 
 
 def cart_outline(cart):
@@ -218,7 +220,8 @@ def stop_node(name):
             os.kill(int(pid), signal.SIGINT)
 
 
-def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw'):
+def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw',
+              drive='gz', nlos=0.0):
     # A gz server left over from an earlier run shares the topics and the new
     # one never publishes; clear it first
     subprocess.run(['pkill', '-9', '-f', 'gz sim -r'], check=False)
@@ -226,7 +229,7 @@ def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw'
     proc = subprocess.Popen(
         ['ros2', 'launch', 'smart_cart_behaviour', 'start_all.launch.py', 'gui:=false',
          f'follower:={follower}', f'random_people:={str(random_people).lower()}',
-         f'person_filter:={person_filter}'],
+         f'person_filter:={person_filter}', f'drive:={drive}', f'nlos:={nlos}'],
         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -237,11 +240,12 @@ def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw'
     raise RuntimeError('simulation did not become READY')
 
 
-def run(follower, route, random_people=True, dropout=0.0, person_filter='rw'):
+def run(follower, route, random_people=True, dropout=0.0, person_filter='rw',
+        drive='gz', nlos=0.0):
     dropout_sec = dropout
     os.makedirs(LOG_DIR, exist_ok=True)
     sim_log = open(os.path.join(LOG_DIR, f'{follower}_{route}_sim.log'), 'w')
-    sim = start_sim(sim_log, follower, random_people, person_filter)
+    sim = start_sim(sim_log, follower, random_people, person_filter, drive, nlos)
     time.sleep(3)
     waypoints = ROUTES[route]
     if route == 'crossing':
@@ -357,6 +361,8 @@ def run(follower, route, random_people=True, dropout=0.0, person_filter='rw'):
     return dict(
         follower=follower, route=route, trace=trace, peds=peds,
         random_people=random_people, dropout=dropout_sec, person_filter=person_filter,
+        drive=drive, nlos=nlos,
+        mpc_fallbacks=log_text.count('[MPC] OSQP'),
         min_ped=min(ped_dists, default=math.inf),
         min_user=min(person_gap(c, p) for _, c, p in trace),
         reached=wp == len(waypoints) and final <= REACHED_M,
@@ -394,8 +400,9 @@ def plot(results):
         ax.plot(cx, cy, '-', color='#e0561b', lw=2.2, label='cart')
         ax.plot(cx[0], cy[0], 'o', color='#e0561b')
         ax.plot(px[-1], py[-1], 's', color='#1e6fd9')
-        ax.set_xlim(-1.0, 8.0)
-        ax.set_ylim(-1.5, 4.6)
+        x0, x1, y0, y1 = PLOT_VIEW.get(r['route'], DEFAULT_VIEW)
+        ax.set_xlim(x0, x1)
+        ax.set_ylim(y0, y1)
         ax.set_aspect('equal')
         ax.grid(alpha=0.3)
         ax.set_xlabel('x [m]')
@@ -406,6 +413,10 @@ def plot(results):
             title += f", pedestrian gap {r['min_ped']:.2f} m"
         if r['dropout']:
             title += f", UWB lost {r['dropout']:.0f} s"
+        if r['nlos']:
+            title += f", NLOS +{r['nlos']:.2f} m"
+        if r['drive'] != 'gz':
+            title += f", {r['drive']}"
         ax.set_title(title, fontsize=9)
         ax.legend(loc='lower right', fontsize=8)
     fig.tight_layout()
@@ -416,6 +427,12 @@ def plot(results):
         out = out.replace('.png', '_dropout.png')
     if results[0]['person_filter'] != 'rw':
         out = out.replace('.png', f"_{results[0]['person_filter']}.png")
+    if results[0]['nlos']:
+        out = out.replace('.png', '_nlos.png')
+    if results[0]['drive'] != 'gz':
+        out = out.replace('.png', f"_{results[0]['drive']}.png")
+    if len(results) == 1:
+        out = out.replace('.png', f"_{results[0]['follower']}.png")
     fig.savefig(out, dpi=130)
     return out
 
@@ -439,14 +456,27 @@ def main():
         i = args.index('--dropout')
         dropout = float(args[i + 1])
         del args[i:i + 2]
+    nlos = 0.0
+    if '--nlos' in args:
+        i = args.index('--nlos')
+        nlos = float(args[i + 1])
+        del args[i:i + 2]
+    drive = 'gz'
+    if '--drive' in args:
+        i = args.index('--drive')
+        drive = args[i + 1]
+        del args[i:i + 2]
     followers = args or ['direct', 'breadcrumb']
-    results = [run(f, route, random_people, dropout, person_filter) for f in followers]
+    results = [run(f, route, random_people, dropout, person_filter, drive, nlos)
+               for f in followers]
     print(f"{'follower':<11} {'reached':>7} {'min gap':>8} {'touch s':>8} "
-          f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped gap':>8} {'user gap':>9}")
+          f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped gap':>8} "
+          f"{'user gap':>9} {'mpc fb':>7}")
     for r in results:
         print(f"{r['follower']:<11} {str(r['reached']):>7} {r['min_gap']:8.2f} "
               f"{r['touch_sec']:8.1f} {r['stuck_sec']:8.1f} {r['avoid_events']:6d} "
-              f"{r['final_dist']:8.2f} {r['duration']:7.1f} {r['min_ped']:8.2f} {r['min_user']:9.2f}")
+              f"{r['final_dist']:8.2f} {r['duration']:7.1f} {r['min_ped']:8.2f} "
+              f"{r['min_user']:9.2f} {r['mpc_fallbacks']:7d}")
     print(f'wrote {plot(results)}')
 
 

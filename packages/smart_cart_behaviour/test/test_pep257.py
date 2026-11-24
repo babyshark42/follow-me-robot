@@ -19,5 +19,6 @@ import pytest
 @pytest.mark.linter
 @pytest.mark.pep257
 def test_pep257():
-    rc = main(argv=['.', 'test'])
+    # Summary lines may wrap onto a second line in this code base
+    rc = main(argv=['.', 'test', '--add-ignore', 'D205', 'D209', 'D213', 'D400', 'D415'])
     assert rc == 0, 'Found code style errors / warnings'

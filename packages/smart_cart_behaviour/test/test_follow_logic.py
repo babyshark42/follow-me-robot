@@ -1,23 +1,24 @@
-"""Unit tests for the follow / safety logic (no simulator needed).
+"""
+Unit tests for the follow / safety logic (no simulator needed).
 
-    colcon test --base-paths packages --packages-select smart_cart_behaviour \
-        --pytest-args -k follow_logic
+colcon test --base-paths packages --packages-select smart_cart_behaviour \
+    --pytest-args -k follow_logic
 """
 
 import math
-import time
 
+from geometry_msgs.msg import Twist, Vector3
 import numpy as np
 import pytest
 import rclpy
-from geometry_msgs.msg import Twist, Vector3
 from sensor_msgs.msg import LaserScan
-
-from smart_cart_behaviour.follow_me_breadcrumb_node import (
-    FollowMeBreadcrumbNode, path_length, point_along, trilaterate)
+from smart_cart_behaviour.follow_me_breadcrumb_node import (FollowMeBreadcrumbNode, path_length,
+                                                            point_along, trilaterate)
 from smart_cart_behaviour.follow_me_node import FollowMeNode
 from smart_cart_behaviour.obstacle_stop_node import ObstacleStopNode
-from smart_cart_navigation.uwb_filter_node import ANCHORS, Kalman2D, KalmanCV
+from smart_cart_interfaces.msg import UwbRanges
+from smart_cart_navigation.person_filter import ANCHORS, Kalman2D, KalmanCV
+from std_msgs.msg import String
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -37,6 +38,14 @@ def scan(hits, default=math.inf):
     for deg, r in hits.items():
         ranges[int(round((math.radians(deg) + math.pi) / msg.angle_increment)) % 360] = r
     msg.ranges = ranges
+    return msg
+
+
+def uwb_msg(user, stamp_ns=1):
+    """Exact UwbRanges for a user at `user` (cart frame)."""
+    msg = UwbRanges()
+    msg.header.stamp.nanosec = stamp_ns
+    msg.ranges = [float(np.linalg.norm(np.array(user) - a)) for a in ANCHORS]
     return msg
 
 
@@ -251,7 +260,7 @@ def test_safety_scales_speed(dist, k):
     node = ObstacleStopNode()
     try:
         node._cmd_pub = Capture()
-        node._readings = {'lidar': (dist, time.monotonic())}
+        node._readings = {'lidar': (dist, node._now())}
         node._cmd_cb(Twist(linear=Vector3(x=0.8), angular=Vector3(z=1.0)))
         out = node._cmd_pub.msg
         assert out.linear.x == pytest.approx(0.8 * k)
@@ -267,11 +276,11 @@ def test_safety_scales_speed(dist, k):
 def test_safety_uses_closest_sensor_and_stops_on_stale_lidar():
     node = ObstacleStopNode()
     try:
-        now = time.monotonic()
+        now = node._now()
         node._readings = {'lidar': (3.0, now), 'us_left': (0.3, now)}
         assert node._closest_obstacle() == pytest.approx(0.3)
         node._readings = {'lidar': (3.0, now - 1.0)}
-        assert node._closest_obstacle() == 0.0
+        assert node._closest_obstacle() is None
     finally:
         node.destroy_node()
 
@@ -282,16 +291,16 @@ def test_safety_rechecks_a_command_sent_once():
     node = ObstacleStopNode()
     try:
         node._cmd_pub = Capture()
-        now = time.monotonic()
+        now = node._now()
         node._readings = {'lidar': (3.0, now)}
         node._cmd_cb(Twist(linear=Vector3(x=0.3)))
         assert node._cmd_pub.msg.linear.x == pytest.approx(0.3)
-        node._readings = {'lidar': (0.3, time.monotonic())}
+        node._readings = {'lidar': (0.3, node._now())}
         node._recheck()
         assert node._cmd_pub.msg.linear.x == 0.0
         # No new command for longer than CMD_TIMEOUT_SEC: stop
-        node._readings = {'lidar': (3.0, time.monotonic())}
-        node._recheck(now=time.monotonic() + 2.0)
+        node._readings = {'lidar': (3.0, node._now())}
+        node._recheck(now=node._now() + 2.0)
         assert node._cmd_pub.msg.linear.x == 0.0
     finally:
         node.destroy_node()
@@ -339,16 +348,15 @@ def test_avoid_turn_stops_after_90_degrees():
     try:
         node._cmd_pub = Capture()
         node._mode = 'FOLLOW'
-        user = np.array([3.0, 0.0])                   # in the cart frame
-        node._uwb_distances = np.array([np.linalg.norm(user - a) for a in ANCHORS])
-        node._uwb_last_t = time.monotonic()
-        node._kf_cycles = 100
+        node._update_cart = lambda: True             # no TF in the test
         node._scan = scan({d: 0.5 / math.cos(math.radians(d)) for d in range(-60, 61)})
         # Turning left since the cart faced 0 rad; it now faces 100° and the
         # wall is still right in front
         node._cart = (0.0, 0.0, math.radians(100))
+        node._uwb_cb(uwb_msg((3.0, 0.0)))            # user 3 m ahead (cart frame)
+        node._kf_cycles = 100
         node._avoiding, node._avoid_dir = True, 1.0
-        node._avoid_yaw0, node._avoid_start_t = 0.0, time.monotonic() - 2.0
+        node._avoid_yaw0, node._avoid_start_t = 0.0, node._now() - 2.0
         node._control_loop()
         assert not node._avoiding
         assert node._next_avoid == -1.0               # next turn goes the other way
@@ -363,12 +371,11 @@ def test_slow_zone_does_not_spin_on_the_spot():
         node = FollowMeBreadcrumbNode()
         node._cmd_pub = Capture()
         node._mode = 'FOLLOW'
-        node._uwb_distances = np.array([np.linalg.norm(np.array(user) - a) for a in ANCHORS])
-        node._uwb_last_t = time.monotonic()
-        node._kf_cycles = 100
-        node._kf.x = np.array(user, dtype=float).reshape(2, 1)
-        node._kf.P = np.eye(2) * 1e-6
+        node._update_cart = lambda: True             # no TF in the test
         node._cart = (0.0, 0.0, 0.0)
+        node._uwb_cb(uwb_msg(user))
+        node._kf_cycles = 100
+        node._person_odom = tuple(user)              # filter settled on the user
         # Wall 0.62 m ahead of the LiDAR: slow zone, almost no forward speed left
         node._scan = scan({d: 0.62 / math.cos(math.radians(d)) for d in range(-60, 61)})
         return node
@@ -400,5 +407,110 @@ def test_mode_services_refuse_follow_without_uwb():
         assert res.success and node._mode == 'FOLLOW'
         res = node._set_mode_srv('STOP', Trigger.Response())
         assert res.success and res.message == 'mode=STOP'
+    finally:
+        node.destroy_node()
+
+
+# ── Added with the review fixes ──────────────────────────────────────────
+
+def test_safety_holds_completely_without_lidar():
+    # Stale LiDAR: no forward, no reversing and no turning either
+    node = ObstacleStopNode()
+    try:
+        node._cmd_pub = Capture()
+        node._readings = {'lidar': (3.0, node._now() - 1.0)}
+        node._cmd_cb(Twist(linear=Vector3(x=-0.3), angular=Vector3(z=1.0)))
+        out = node._cmd_pub.msg
+        assert out.linear.x == 0.0 and out.angular.z == 0.0
+    finally:
+        node.destroy_node()
+
+
+@pytest.mark.parametrize('cls', [FollowMeBreadcrumbNode, FollowMeNode])
+def test_follower_stops_when_navigation_goes_quiet(cls):
+    node = cls()
+    try:
+        node._cmd_pub = Capture()
+        node._mode_cb(String(data='FOLLOW'))
+        node._mode_t -= 2.0                          # last heartbeat 2 s ago
+        node._cmd_pub.msg = None
+        node._control_loop()
+        assert node._mode == 'IDLE'
+        assert node._cmd_pub.msg.linear.x == 0.0 and node._cmd_pub.msg.angular.z == 0.0
+    finally:
+        node.destroy_node()
+
+
+def test_breadcrumb_filters_each_uwb_measurement_once():
+    node = FollowMeBreadcrumbNode()
+    try:
+        node._mode_cb(String(data='FOLLOW'))
+        node._update_cart = lambda: True
+        node._cart = (0.0, 0.0, 0.0)
+        node._uwb_cb(uwb_msg((2.0, 0.0), stamp_ns=50_000_000))
+        node._uwb_cb(uwb_msg((2.0, 0.0), stamp_ns=50_000_000))   # same again
+        assert node._kf_cycles == 1
+        node._uwb_cb(uwb_msg((2.0, 0.0), stamp_ns=100_000_000))
+        assert node._kf_cycles == 2
+        assert node._person_odom == pytest.approx((2.0, 0.0), abs=0.01)
+    finally:
+        node.destroy_node()
+
+
+def test_constant_velocity_filter_uses_measurement_dt():
+    kf = KalmanCV(dt=0.05)
+    for k in range(60):                              # 0.6 m/s along x, 10 Hz
+        kf.update([0.06 * k, 0.0], dt=0.1)
+    assert kf.dt == pytest.approx(0.1)
+    assert kf.x[2, 0] == pytest.approx(0.6, abs=0.05)
+
+
+def test_navigation_watchdog_falls_back_to_idle():
+    from smart_cart_navigation.navigation_node import NavigationNode
+    node = NavigationNode()
+    try:
+        node._mode = 'FOLLOW'
+        now = node.get_clock().now().nanoseconds / 1e9
+        node._last_target_sec = now - 1.0            # lost 1 s: keep following
+        node._watchdog_cb()
+        assert node._mode == 'FOLLOW'
+        node._last_target_sec = now - 6.0            # lost > target_timeout (5 s)
+        node._watchdog_cb()
+        assert node._mode == 'IDLE'
+    finally:
+        node.destroy_node()
+
+
+def test_nlos_segment_through_shelf():
+    from smart_cart_navigation.world_boxes import segment_hits_box
+    shelf = (0.0, 0.0, 2.0, 0.5, 0.0)                # 2 x 0.5 m at the origin
+    assert segment_hits_box((-1.0, -1.0), (1.0, 1.0), shelf)
+    assert not segment_hits_box((-2.0, 1.0), (2.0, 1.0), shelf)     # passes above
+    rotated = (0.0, 0.0, 2.0, 0.5, math.pi / 2)      # now 0.5 x 2 m
+    assert segment_hits_box((-2.0, 0.8), (2.0, 0.8), rotated)
+
+
+def test_mpc_follower_tracks_the_trail():
+    from smart_cart_behaviour.follow_me_mpc_node import FollowMeMpcNode
+    node = FollowMeMpcNode()
+    try:
+        node._cmd_pub = Capture()
+        node._mode_cb(String(data='FOLLOW'))
+        node._update_cart = lambda: True
+        node._cart = (0.0, 0.0, 0.0)
+        node._scan = scan({})                        # nothing around
+        node._uwb_cb(uwb_msg((3.0, 1.0)))
+        node._kf_cycles = 100
+        node._person_odom = (3.0, 1.0)
+        node._crumbs.extend([(1.0, 0.0), (2.0, 0.3)])
+        node._last_cmd = (0.5, 0.0)
+        node._control_loop()
+        out = node._cmd_pub.msg
+        assert node._tracker.last_info['status'] == 'solved'
+        assert 0.5 <= out.linear.x <= 0.6 + 1e-6     # accel limit from 0.5 m/s
+        # The trail is straight for 1 m, then bends left: straight on now,
+        # the left turn is planned for when the cart gets there
+        assert abs(out.angular.z) < 0.05
+        assert max(node._tracker.last_info['w']) > 0.15
     finally:
         node.destroy_node()

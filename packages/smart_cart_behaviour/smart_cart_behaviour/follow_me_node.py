@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """
+Original follow-me controller (follower:=direct): drive straight at the
+user. Kept for comparison with follow_me_breadcrumb_node (the default).
+
 Uses:
   /uwb/distances  → trilateration → distance & angle to person
   /scan           → LiDAR → obstacle avoidance steering
 
+Time is the node clock (sim time under Gazebo). If /nav/current_mode stops
+arriving for MODE_TIMEOUT_SEC (navigation_node died) the cart stops.
+
 Topics
 ------
-  Sub: /uwb/distances     Float32MultiArray [d0,d1,d2,d3]
-  Sub: /nav/current_mode  String
+  Sub: /uwb/distances     smart_cart_interfaces/UwbRanges
+  Sub: /nav/current_mode  String (2 Hz heartbeat)
   Sub: /scan              LaserScan
   Pub: /cmd_vel_raw       Twist
 
@@ -22,16 +28,16 @@ Obstacle avoidance strategy
 """
 
 import math
-import time
-import numpy as np
 
-import rclpy
-import rclpy.clock
-from rclpy.node import Node
 from geometry_msgs.msg import Twist
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import String, Float32MultiArray
-from smart_cart_navigation.uwb_filter_node import ANCHORS, Kalman2D
+from smart_cart_interfaces.msg import UwbRanges
+from smart_cart_navigation.person_filter import ANCHORS, Kalman2D
+from std_msgs.msg import String
 
 # ── UWB following tuning ───────────────────────────────────────────────────
 FOLLOW_DIST_M        = 1.0
@@ -45,6 +51,7 @@ KP_ANGULAR      = 0.6
 ANGLE_DEADBAND  = 0.25    # wider band stops oscillation when person is straight ahead
 UWB_TIMEOUT_SEC = 1.0
 KALMAN_WARMUP   = 20      # more cycles before angular commands are issued
+MODE_TIMEOUT_SEC = 1.5    # no /nav/current_mode (2 Hz) for this long -> IDLE
 
 # ── LiDAR obstacle avoidance tuning ───────────────────────────────────────
 FRONT_HALF_DEG     = 40    # ±degrees that count as "straight ahead"
@@ -68,8 +75,11 @@ class FollowMeNode(Node):
         super().__init__('follow_me_node')
 
         self._mode          = 'IDLE'
+        self._mode_t        = self._now()
         self._uwb_distances = None
-        self._uwb_last_t    = 0.0
+        self._uwb_last_t    = -math.inf
+        self._uwb_stamp     = None
+        self._uwb_new       = False   # a measurement the filter has not seen
         self._uwb_was_alive = False
         self._kf            = Kalman2D()
         self._kf_cycles     = 0
@@ -87,23 +97,24 @@ class FollowMeNode(Node):
         self.create_subscription(
             String,            '/nav/current_mode', self._mode_cb, 10)
         self.create_subscription(
-            Float32MultiArray, '/uwb/distances',    self._uwb_cb,  10)
+            UwbRanges,         '/uwb/distances',    self._uwb_cb,  10)
         self.create_subscription(
             LaserScan,         '/scan',             self._scan_cb, 10)
 
         self._cmd_pub = self.create_publisher(Twist, '/cmd_vel_raw', 10)
 
-        self.create_timer(
-            0.05,
-            self._control_loop,
-            clock=rclpy.clock.Clock(
-                clock_type=rclpy.clock.ClockType.STEADY_TIME))
+        self.create_timer(0.05, self._control_loop)
 
         self.get_logger().info('Follow-Me (UWB + LiDAR avoidance) started.')
+
+    def _now(self):
+        """Node clock in seconds (sim time under Gazebo)."""
+        return self.get_clock().now().nanoseconds * 1e-9
 
     # ── Callbacks ─────────────────────────────────────────────────────────
 
     def _mode_cb(self, msg: String):
+        self._mode_t = self._now()
         new_mode = msg.data.strip().upper()
         if new_mode != self._mode:
             self.get_logger().info(f'[MODE] {self._mode} → {new_mode}')
@@ -118,10 +129,14 @@ class FollowMeNode(Node):
                 self._is_close      = False
                 self.get_logger().info('[UWB] Kalman reset for new FOLLOW session.')
 
-    def _uwb_cb(self, msg: Float32MultiArray):
-        if len(msg.data) >= 4:
-            self._uwb_distances = np.array(msg.data[:4], dtype=float)
-            self._uwb_last_t    = time.monotonic()
+    def _uwb_cb(self, msg: UwbRanges):
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds
+        if stamp == self._uwb_stamp:
+            return                          # same measurement again
+        self._uwb_stamp     = stamp
+        self._uwb_distances = np.array(msg.ranges, dtype=float)
+        self._uwb_last_t    = self._now()
+        self._uwb_new       = True
 
     def _scan_cb(self, msg: LaserScan):
         self._scan = msg
@@ -208,10 +223,18 @@ class FollowMeNode(Node):
     def _control_loop(self):
         if self._mode != 'FOLLOW':
             return
+        now = self._now()
+        if now - self._mode_t > MODE_TIMEOUT_SEC:
+            self.get_logger().error(
+                f'[MODE] no /nav/current_mode for {now - self._mode_t:.1f}s '
+                f'(navigation_node down?) — stopping, IDLE')
+            self._mode = 'IDLE'
+            self._cmd_pub.publish(Twist())
+            return
 
         uwb_fresh = (
             self._uwb_distances is not None and
-            (time.monotonic() - self._uwb_last_t) < UWB_TIMEOUT_SEC
+            (now - self._uwb_last_t) < UWB_TIMEOUT_SEC
         )
 
         if uwb_fresh and not self._uwb_was_alive:
@@ -231,8 +254,13 @@ class FollowMeNode(Node):
             self._cmd_pub.publish(Twist())
             return
 
-        smoothed        = self._kf.update([px_raw, py_raw])
-        self._kf_cycles += 1
+        # Filter each measurement once (the tag and this loop both run at
+        # 20 Hz on separate timers, so a cycle can see the same one twice)
+        if self._uwb_new:
+            self._kf.update([px_raw, py_raw])
+            self._kf_cycles += 1
+            self._uwb_new = False
+        smoothed = self._kf.x.flatten()
 
         if self._kf_cycles < KALMAN_WARMUP:
             px, py = px_raw, py_raw
@@ -293,7 +321,7 @@ class FollowMeNode(Node):
         if self._avoiding:
             # Check every cycle: checking once a second while turning at
             # 1.2 rad/s (~69°/s) skips past narrow openings
-            elapsed = time.monotonic() - self._avoid_start_t
+            elapsed = now - self._avoid_start_t
             if elapsed >= AVOID_MIN_SEC and min_front >= OBSTACLE_SLOW_DIST:
                 self._avoiding = False
                 self.get_logger().info('[AVOID] Path clear — resuming follow.')
@@ -313,7 +341,7 @@ class FollowMeNode(Node):
         elif min_front < OBSTACLE_STOP_DIST:
             # Enter stop-and-turn avoidance
             self._avoiding      = True
-            self._avoid_start_t = time.monotonic()
+            self._avoid_start_t = now
             self._avoid_dir     = +1.0 if min_left >= min_right else -1.0
             self.get_logger().warn(
                 f'[AVOID] Obstacle at {min_front:.2f}m — stopping and turning '
@@ -323,13 +351,12 @@ class FollowMeNode(Node):
 
         elif min_front < OBSTACLE_SLOW_DIST:
             # Slow zone — reduce speed and gently steer away
-            proximity = 1.0 - max(0.0, min(1.0,
-                (min_front - OBSTACLE_STOP_DIST) /
-                (OBSTACLE_SLOW_DIST - OBSTACLE_STOP_DIST)
-            ))
+            proximity = 1.0 - max(0.0, min(1.0, (min_front - OBSTACLE_STOP_DIST) /
+                                           (OBSTACLE_SLOW_DIST - OBSTACLE_STOP_DIST)))
             steer_sign    = +1.0 if min_left >= min_right else -1.0
             final_linear  = uwb_linear * (1.0 - proximity)
-            final_angular = (1.0 - proximity) * uwb_angular + proximity * steer_sign * AVOID_ANG_GAIN
+            final_angular = ((1.0 - proximity) * uwb_angular +
+                             proximity * steer_sign * AVOID_ANG_GAIN)
             self.get_logger().warn(
                 f'[LIDAR] Slow zone  front={min_front:.2f}m  '
                 f'L={min_left:.2f}m  R={min_right:.2f}m  prox={proximity:.2f}',

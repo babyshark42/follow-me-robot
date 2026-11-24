@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """
-Experimental alternative to follow_me_node: follow the person's trail
-(breadcrumbs) instead of driving straight at them.
+Follow-me controller (default, follower:=breadcrumb): follow the user's
+trail (breadcrumbs) instead of driving straight at them.
 
-The straight-line follower cuts corners: when the person walks around the
-end of a shelf, the line from cart to person goes through the shelf. Here
-the person's filtered position is stored in the odom frame every
-CRUMB_SPACING_M, and the cart steers to a point LOOKAHEAD_M ahead along
-that trail (carrot following), so it takes the same way round the shelf.
+The straight-line follower (follow_me_node) cuts corners: when the person
+walks around the end of a shelf, the line from cart to person goes through
+the shelf. Here the person's filtered position is stored in the odom frame
+every CRUMB_SPACING_M, and the cart steers to a point `lookahead` ahead
+along that trail (carrot following), so it takes the same way round the
+shelf. follow_me_mpc_node replaces only the trail tracking (_trail_command)
+with an MPC; everything else is shared.
 
 Differences to follow_me_node
 -----------------------------
   - Kalman filter runs in the odom frame, where the person is close to
-    stationary, so it no longer lags when the cart turns.
+    stationary, so it no longer lags when the cart turns. It is updated once
+    per UWB measurement (in the callback, with the cart pose at that time).
   - LiDAR points on the cart's own body and around the followed person are
     ignored before the obstacle checks.
   - "Front" is the corridor the cart would sweep (cart width + 10 cm), not
@@ -21,62 +24,84 @@ Differences to follow_me_node
     corridor is clear.
   - Anything in the corridor ahead, or a person-sized or moving object in a
     wide zone around it (shelves beside a narrow aisle do not count), caps
-    the speed
-    at CAUTION_SPEED, and a
-    blocked corridor first makes the cart wait BLOCK_WAIT_SEC before it
-    turns away (people crossing are seen early and are not swept by the
-    cart's corners).
+    the speed at `caution_speed`, and a blocked corridor first makes the
+    cart wait `block_wait` s before it turns away (people crossing are seen
+    early and are not swept by the cart's corners).
   - Speed is limited by the curvature of the trail ahead, and the cart
-    turns away from a shelf closer than SIDE_KEEP_M beside its front half
-    (a person there only slows it down or stops it),
-    so it does not swing wide in a tight corner and clip the shelf end.
+    turns away from a shelf closer than `side_keep` beside its front half
+    (a person there only slows it down or stops it), so it does not swing
+    wide in a tight corner and clip the shelf end.
 
-Topics
-------
-  Sub: /uwb/distances     Float32MultiArray [d0,d1,d2,d3]
-  Sub: /odom              Odometry   cart pose (odom frame)
-  Sub: /nav/current_mode  String
+Time is the node clock (sim time under Gazebo), so waits and timeouts do
+not depend on the real-time factor. If /nav/current_mode stops arriving
+(navigation_node died) the cart stops after MODE_TIMEOUT_SEC.
+
+Topics / TF
+-----------
+  Sub: /uwb/distances     smart_cart_interfaces/UwbRanges
+  Sub: /nav/current_mode  String (2 Hz heartbeat)
   Sub: /scan              LaserScan
+  TF:  odom -> base_link  cart pose;  base_link -> lidar_link  LiDAR offset
   Pub: /cmd_vel_raw       Twist
   Pub: /follow/breadcrumbs  Marker  trail for RViz (frame odom)
 
-Run instead of follow_me_node (not wired into the launch file yet), see
-scripts/experiments/compare_followers.py.
+Parameters: see TUNING below and config/follower.yaml.
 """
 
-import math
-import time
 from collections import deque
+import math
 
-import numpy as np
-
-import rclpy
-import rclpy.clock
-from rclpy.node import Node
 from geometry_msgs.msg import Point, Twist
-from nav_msgs.msg import Odometry
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import String, Float32MultiArray
+from smart_cart_interfaces.msg import UwbRanges
+from smart_cart_navigation.person_filter import ANCHORS, Kalman2D, KalmanCV
+from std_msgs.msg import String
+from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker
-from smart_cart_navigation.uwb_filter_node import ANCHORS, Kalman2D, KalmanCV
 
-# ── Following tuning (same targets as follow_me_node) ─────────────────────
-FOLLOW_DIST_M        = 1.0
-CLOSE_ENOUGH_ENTER_M = 1.2
-CLOSE_ENOUGH_EXIT_M  = 1.6
-DEAD_ZONE_M          = 0.15
-MAX_LINEAR_VEL  = 0.8
-MAX_ANGULAR_VEL = 1.2
-KP_LINEAR       = 0.6
-KP_HEADING      = 1.5     # heading P-gain towards the lookahead point
-STOP_DECEL      = 0.5     # m/s²: v ≤ √(2·a·(direct − stop)) so the cart can
-STOP_AT_M       = 1.1     # always brake to STOP_AT_M from the straight-line
-                          # distance (the trail can be longer than it after a
-                          # bend and asks for full speed right behind the
-                          # person; DiffDrive brakes at 1.0 m/s², half is gentle)
-UWB_TIMEOUT_SEC = 1.0
-KALMAN_WARMUP   = 20      # cycles the cart holds still while the filter settles
-PERSON_Q        = 0.005   # Kalman Q in odom: a walking person moves ~0.03 m
+# ── Tuning: ROS parameters (name: default) ────────────────────────────────
+TUNING = {
+    # Following (same targets as follow_me_node)
+    'follow_dist':        1.0,    # m, wanted distance along the trail
+    'close_enter':        1.2,    # m, hold still below this straight-line distance
+    'close_exit':         1.6,    # m, ... until the user is this far again
+    'dead_zone':          0.15,   # m, no forward speed for smaller errors
+    'max_linear_vel':     0.8,    # m/s
+    'max_angular_vel':    1.2,    # rad/s
+    'kp_linear':          0.6,    # 1/s, speed per metre of trail error
+    'kp_heading':         1.5,    # 1/s, turn rate per rad to the lookahead point
+    # v ≤ √(2·a·(direct − stop)) so the cart can always brake to `stop_at`
+    # from the straight-line distance (the trail can be longer than it after
+    # a bend and asks for full speed right behind the person; DiffDrive
+    # brakes at 1.0 m/s², half is gentle)
+    'stop_decel':         0.5,    # m/s²
+    'stop_at':            1.1,    # m
+    'uwb_timeout':        1.0,    # s without UWB -> stop
+    'lookahead':          0.8,    # m, carrot distance along the trail
+    # speed limited so v·κ stays below this (leaves 0.4 of max_angular_vel
+    # to correct errors)
+    'curve_rate':         0.8,    # rad/s
+    # LiDAR obstacle zones (same as follow_me_node)
+    'obstacle_slow_dist': 1.0,    # m
+    'obstacle_stop_dist': 0.6,    # m
+    # blocked: stand still this long before turning (a person walking past
+    # clears by then; turning on the spot swings the cart's corners into them)
+    'block_wait':         2.0,    # s
+    'caution_speed':      0.3,    # m/s: stops within ~5 cm, for people stepping in
+    'side_keep':          0.12,   # m, keep at least this gap beside the cart
+    # least forward speed in the slow zone; with less, the blend only spins
+    # the cart on the spot (the stop zone and the 90° turn limit never kick in)
+    'crawl_speed':        0.1,    # m/s
+}
+
+MODE_TIMEOUT_SEC = 1.5    # no /nav/current_mode (2 Hz) for this long -> IDLE
+CART_TF_TIMEOUT  = 0.5    # odom -> base_link older than this -> stop
+KALMAN_WARMUP    = 20     # measurements the cart holds still while the filter settles
+PERSON_Q         = 0.005  # Kalman Q in odom: a walking person moves ~0.03 m
                           # per cycle there (follow_me_node needs 0.05 in the
                           # cart frame because the person swings when it turns)
 PERSON_ACCEL_STD = 1.0    # person_filter:=cv - how fast the walking speed may change
@@ -90,27 +115,18 @@ RECENT_CRUMBS   = 5       # last ~2 m of trail checked before adding a crumb
 SKIP_SEARCH     = 20      # crumbs ahead searched for the closest one
 BEHIND_DROP_M   = 1.0     # a crumb the cart is past (along the trail) and
                           # this close counts as passed
-LOOKAHEAD_M     = 0.8     # carrot distance along the trail
-CURVE_RATE      = 0.8     # rad/s: speed limited so v·κ stays below this
-                          # (leaves 0.4 of MAX_ANGULAR_VEL to correct errors)
 
-# ── LiDAR obstacle avoidance (same zones as follow_me_node) ───────────────
+# ── LiDAR obstacle avoidance ──────────────────────────────────────────────
 FRONT_HALF_DEG     = 40
 SIDE_HALF_DEG      = 80
-OBSTACLE_SLOW_DIST = 1.00
-OBSTACLE_STOP_DIST = 0.60
 AVOID_ANG_GAIN     = 1.8
 AVOID_MIN_SEC      = 0.3     # turn at least this long once triggered
 AVOID_MAX_TURN_RAD = math.pi / 2   # never turn further than this in one go:
                                    # the rear swings out when turning on the
                                    # spot, and a cart facing backwards has lost
                                    # the trail; wait again, then try the other way
-BLOCK_WAIT_SEC     = 2.0     # blocked: stand still this long before turning
-                             # (a person walking past clears by then; turning
-                             # on the spot swings the cart's corners into them)
 CAUTION_AHEAD_M    = 1.5     # anything up to this far ahead of the bumper ...
 CAUTION_HALF_Y_M   = 0.8     # ... and this far either side caps the speed
-CAUTION_SPEED      = 0.3     # m/s: stops within ~5 cm, for people stepping in
 STATIC_AGE_SEC     = 1.0     # outside the corridor only hits that moved since
 STATIC_MATCH_M     = 0.15    # a scan this old count (a shelf beside a narrow
                              # aisle would hold the cart at 0.3 m/s all along
@@ -120,12 +136,9 @@ OCCLUDER_M         = 0.15    # a neighbour beam this much nearer hides an object
 PERSON_SIZE_M      = 0.7     # objects smaller than this count as people even
                              # when standing still (someone waiting to cross)
 TRAIL_SIDE_RAD     = 0.1     # carrot this far off-axis decides the turn side
-CRAWL_SPEED        = 0.1     # m/s: least forward speed in the slow zone; with
-                             # less, the blend only spins the cart on the spot
-                             # (the stop zone and the 90° turn limit never kick in)
 
 # ── LiDAR point filters ───────────────────────────────────────────────────
-LIDAR_X_M          = 0.25          # lidar_joint origin in base_link
+LIDAR_X_M          = 0.25          # lidar_joint x in base_link (until TF has it)
 SELF_HALF_X_M      = 0.40          # cart 0.70 x 0.50 m + 5 cm margin
 SELF_HALF_Y_M      = 0.30
 PERSON_MASK_M      = 0.45          # person radius 0.22 m + UWB error
@@ -136,11 +149,10 @@ CART_HALF_Y_M      = 0.29          # body 0.25 m, wheels reach 0.29 m
 SIDE_X_RANGE_M     = (0.0, 0.70)   # base_link x: front half + 0.35 m ahead.
                                    # The cart pivots on the front axle, so
                                    # turning away only clears the front half
-SIDE_KEEP_M        = 0.12          # keep at least this gap beside the cart
 SIDE_PUSH_RATE     = 0.8           # rad/s turn-away at zero gap
 SIDE_PERSON_SLOW_M = 0.30          # a person (small or moving) this close beside
-                                   # the cart: v ≤ CAUTION_SPEED, closer than
-                                   # SIDE_KEEP_M: stop. No turning away - the
+                                   # the cart: v ≤ caution_speed, closer than
+                                   # side_keep: stop. No turning away - the
                                    # cart cannot move sideways, turning only
                                    # swings its nose towards someone else
 
@@ -156,6 +168,7 @@ def trilaterate(d):
 
 
 def yaw_of(q):
+    """Yaw of a quaternion (x, y, z, w attributes)."""
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y),
                       1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
@@ -172,26 +185,56 @@ def point_along(path, dist):
 
 
 def path_length(path):
+    """Length of a polyline (list of (x, y))."""
     return sum(math.hypot(bx - ax, by - ay)
                for (ax, ay), (bx, by) in zip(path, path[1:]))
 
 
 class FollowMeBreadcrumbNode(Node):
+    """Carrot following along the user's trail, with LiDAR avoidance."""
 
-    def __init__(self):
-        super().__init__('follow_me_breadcrumb_node')
+    def __init__(self, node_name='follow_me_breadcrumb_node'):
+        super().__init__(node_name)
 
-        self._mode          = 'IDLE'
-        self._uwb_distances = None
-        self._uwb_last_t    = 0.0
-        self._cart          = None          # (x, y, yaw) in odom
-        self._scan          = None
-        self._scan_history  = deque()       # (t, hits in odom), last ~1 s
+        for name, default in TUNING.items():
+            setattr(self, name, self.declare_parameter(name, default).value)
         # rw = random walk (Kalman2D), cv = constant velocity (KalmanCV)
         self._filter_kind   = self.declare_parameter('person_filter', 'rw').value
+
+        self._mode          = 'IDLE'
+        self._mode_t        = self._now()
+        self._uwb_distances = None
+        self._uwb_last_t    = -math.inf
+        self._uwb_stamp     = None
+        self._person_odom   = None          # filtered user position in odom
+        self._cart          = None          # (x, y, yaw) in odom
+        self._lidar_x       = LIDAR_X_M
+        self._scan          = None
+        self._last_cmd      = (0.0, 0.0)
+        self._reset_follow_state()
+
+        self._tf_buffer = Buffer()
+        self._tf_listener = TransformListener(self._tf_buffer, self)
+
+        self.create_subscription(String, '/nav/current_mode', self._mode_cb, 10)
+        self.create_subscription(UwbRanges, '/uwb/distances', self._uwb_cb, 10)
+        self.create_subscription(LaserScan, '/scan', self._scan_cb, 10)
+
+        self._cmd_pub    = self.create_publisher(Twist, '/cmd_vel_raw', 10)
+        self._marker_pub = self.create_publisher(Marker, '/follow/breadcrumbs', 10)
+
+        self.create_timer(0.05, self._control_loop)
+        self._lidar_timer = self.create_timer(1.0, self._lookup_lidar_offset)
+
+        self.get_logger().info(f'Follow-Me ({self.get_name()}) started.')
+
+    def _reset_follow_state(self):
+        """Everything that must not carry over into a new FOLLOW session."""
         self._kf            = self._new_filter()
         self._kf_cycles     = 0
+        self._person_odom   = None
         self._crumbs        = deque(maxlen=MAX_CRUMBS)
+        self._scan_history  = deque()       # (t, hits in odom), last ~1 s
         self._is_close      = False
         self._avoiding      = False
         self._avoid_start_t = 0.0
@@ -200,20 +243,6 @@ class FollowMeBreadcrumbNode(Node):
         self._next_avoid    = None          # side forced for the next turn
         self._blocked_since = None
 
-        self.create_subscription(String, '/nav/current_mode', self._mode_cb, 10)
-        self.create_subscription(Float32MultiArray, '/uwb/distances', self._uwb_cb, 10)
-        self.create_subscription(Odometry, '/odom', self._odom_cb, 10)
-        self.create_subscription(LaserScan, '/scan', self._scan_cb, 10)
-
-        self._cmd_pub    = self.create_publisher(Twist, '/cmd_vel_raw', 10)
-        self._marker_pub = self.create_publisher(Marker, '/follow/breadcrumbs', 10)
-
-        self.create_timer(
-            0.05, self._control_loop,
-            clock=rclpy.clock.Clock(clock_type=rclpy.clock.ClockType.STEADY_TIME))
-
-        self.get_logger().info('Follow-Me (breadcrumb trail) started.')
-
     def _new_filter(self):
         if self._filter_kind == 'cv':
             return KalmanCV(dt=0.05, accel_std=PERSON_ACCEL_STD)
@@ -221,35 +250,63 @@ class FollowMeBreadcrumbNode(Node):
         kf.Q = np.eye(2) * PERSON_Q
         return kf
 
+    def _now(self):
+        """Node clock in seconds (sim time under Gazebo)."""
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    # ── Commands ──────────────────────────────────────────────────────────
+
+    def _publish(self, linear, angular):
+        cmd           = Twist()
+        cmd.linear.x  = float(linear)
+        cmd.angular.z = float(angular)
+        self._cmd_pub.publish(cmd)
+        self._last_cmd = (cmd.linear.x, cmd.angular.z)
+        return cmd
+
+    def _stop(self):
+        return self._publish(0.0, 0.0)
+
     # ── Callbacks ─────────────────────────────────────────────────────────
 
     def _mode_cb(self, msg: String):
+        self._mode_t = self._now()
         new_mode = msg.data.strip().upper()
         if new_mode == self._mode:
             return
         self.get_logger().info(f'[MODE] {self._mode} → {new_mode}')
         self._mode = new_mode
         if new_mode != 'FOLLOW':
-            self._cmd_pub.publish(Twist())
+            self._stop()
         else:
-            self._kf        = self._new_filter()
-            self._kf_cycles = 0
-            self._crumbs.clear()
-            self._is_close  = False
-            self._avoiding  = False
+            self._reset_follow_state()
 
-    def _uwb_cb(self, msg: Float32MultiArray):
-        if len(msg.data) >= 4:
-            self._uwb_distances = np.array(msg.data[:4], dtype=float)
-            self._uwb_last_t    = time.monotonic()
+    def _uwb_cb(self, msg: UwbRanges):
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
+        if stamp == self._uwb_stamp:
+            return                          # same measurement again
+        dt = None if self._uwb_stamp is None else stamp - self._uwb_stamp
+        self._uwb_stamp     = stamp
+        self._uwb_distances = np.array(msg.ranges, dtype=float)
+        self._uwb_last_t    = self._now()
+        self._filter_uwb(self._uwb_distances, dt)
 
-    def _odom_cb(self, msg: Odometry):
-        p = msg.pose.pose
-        self._cart = (p.position.x, p.position.y, yaw_of(p.orientation))
+    def _filter_uwb(self, d, dt=None):
+        """One Kalman update per measurement, in odom with the cart pose of now."""
+        if self._mode != 'FOLLOW' or not self._update_cart():
+            return
+        raw = trilaterate(d)
+        if raw is None:
+            return
+        if dt is not None:
+            dt = min(max(dt, 0.01), 0.5)
+        self._person_odom = tuple(self._kf.update(self._to_odom(*raw), dt))
+        self._kf_cycles += 1
 
     def _scan_cb(self, msg: LaserScan):
         self._scan = msg
-        self._remember_scan(time.monotonic())
+        if self._update_cart():
+            self._remember_scan(self._now())
 
     def _remember_scan(self, now):
         """Keep the hits in odom every 0.25 s to tell moving things from
@@ -263,7 +320,32 @@ class FollowMeBreadcrumbNode(Node):
                now - self._scan_history[1][0] >= STATIC_AGE_SEC):
             self._scan_history.popleft()
 
-    # ── Frames ────────────────────────────────────────────────────────────
+    # ── Frames (TF2) ──────────────────────────────────────────────────────
+
+    def _update_cart(self):
+        """Cart pose in odom from TF; False if missing or stale."""
+        try:
+            t = self._tf_buffer.lookup_transform('odom', 'base_link', Time())
+        except TransformException:
+            return False
+        stamp = Time.from_msg(t.header.stamp).nanoseconds * 1e-9
+        if self._now() - stamp > CART_TF_TIMEOUT:
+            self.get_logger().warn('[TF] odom -> base_link is stale',
+                                   throttle_duration_sec=2.0)
+            return False
+        tr = t.transform
+        self._cart = (tr.translation.x, tr.translation.y, yaw_of(tr.rotation))
+        return True
+
+    def _lookup_lidar_offset(self):
+        """base_link -> lidar_link x, once (static)."""
+        try:
+            t = self._tf_buffer.lookup_transform('base_link', 'lidar_link', Time())
+        except TransformException:
+            return
+        self._lidar_x = t.transform.translation.x
+        self._lidar_timer.cancel()
+        self.get_logger().info(f'[TF] LiDAR at x = {self._lidar_x:.2f} m in base_link')
 
     def _to_odom(self, px, py):
         cx, cy, cyaw = self._cart
@@ -287,24 +369,31 @@ class FollowMeBreadcrumbNode(Node):
         valid  = (np.isfinite(ranges) &
                   (ranges >= scan.range_min) & (ranges <= scan.range_max))
         finite = np.where(np.isfinite(ranges), ranges, 0.0)   # inf*cos(90°) = nan
-        hx = LIDAR_X_M + finite * np.cos(angles)
+        hx = self._lidar_x + finite * np.cos(angles)
         hy = finite * np.sin(angles)
         valid &= ~((np.abs(hx) < SELF_HALF_X_M) & (np.abs(hy) < SELF_HALF_Y_M))
         valid &= np.hypot(hx - person_cart[0], hy - person_cart[1]) > PERSON_MASK_M
         return angles, ranges, hx, hy, valid
 
-    def _side_gaps(self, person_cart, now=None):
+    def _people_mask(self, hits, now=None):
+        """Hits beside the whole cart that belong to people (person-sized or
+        moving objects)."""
+        _, ranges, hx, hy, valid = hits
+        along = valid & (hx >= -SELF_HALF_X_M) & (hx <= SIDE_X_RANGE_M[1])
+        return along & (self._small_objects(ranges, hx, hy, valid) |
+                        self._moved(hx, hy, along, now))
+
+    def _side_gaps(self, person_cart, now=None, hits=None):
         """((left, right) gap to shelves beside the front half, (left, right)
         gap to people beside the whole cart). People = person-sized or moving
         objects; a person beside the rear half matters while the cart drives
         past them, a shelf there does not (turning cannot help)."""
         if self._scan is None:
             return (math.inf, math.inf), (math.inf, math.inf)
-        _, ranges, hx, hy, valid = self._hit_points(person_cart)
+        hits = hits or self._hit_points(person_cart)
+        _, _, hx, hy, valid = hits
         beside = valid & (hx >= SIDE_X_RANGE_M[0]) & (hx <= SIDE_X_RANGE_M[1])
-        along  = valid & (hx >= -SELF_HALF_X_M) & (hx <= SIDE_X_RANGE_M[1])
-        people = along & (self._small_objects(ranges, hx, hy, valid) |
-                          self._moved(hx, hy, along, now))
+        people = self._people_mask(hits, now)
 
         def gap(m):
             return float(np.min(np.abs(hy[m])) - CART_HALF_Y_M) if np.any(m) else math.inf
@@ -319,7 +408,7 @@ class FollowMeBreadcrumbNode(Node):
         moved = np.zeros_like(mask)
         if not np.any(mask):
             return moved
-        now = time.monotonic() if now is None else now
+        now = self._now() if now is None else now
         if (not self._scan_history or
                 now - self._scan_history[0][0] < STATIC_AGE_SEC or
                 len(self._scan_history[0][1]) == 0):
@@ -367,13 +456,13 @@ class FollowMeBreadcrumbNode(Node):
                 small[members] = True
         return small
 
-    def _caution(self, person_cart, now=None):
+    def _caution(self, person_cart, now=None, hits=None):
         """Why the speed is capped ('corridor', 'person-sized', 'moving'), or
         None: something in the corridor ahead of the bumper, or a person-sized
         or moving object in the wide zone around it."""
         if self._scan is None:
             return None
-        _, ranges, hx, hy, valid = self._hit_points(person_cart)
+        _, ranges, hx, hy, valid = hits or self._hit_points(person_cart)
         front = SELF_HALF_X_M - 0.05                  # bumper, base_link x
         zone  = (valid & (hx > front) & (hx < front + CAUTION_AHEAD_M) &
                  (np.abs(hy) < CAUTION_HALF_Y_M))
@@ -388,11 +477,11 @@ class FollowMeBreadcrumbNode(Node):
                     f'({person_cart[0]:.2f},{person_cart[1]:.2f})')
         return 'moving' if np.any(self._moved(hx, hy, zone, now)) else None
 
-    def _obstacle_sectors(self, person_cart):
+    def _obstacle_sectors(self, person_cart, hits=None):
         """(min_front, min_left, min_right) without self hits and the person."""
         if self._scan is None:
             return math.inf, math.inf, math.inf
-        angles, ranges, hx, hy, valid = self._hit_points(person_cart)
+        angles, ranges, hx, hy, valid = hits or self._hit_points(person_cart)
 
         def sector(lo, hi):
             m = valid & (angles >= math.radians(lo)) & (angles <= math.radians(hi))
@@ -402,7 +491,7 @@ class FollowMeBreadcrumbNode(Node):
         # a cone also catches shelf corners beside the cart in a narrow gap
         # and then never reports clear
         ahead = valid & (hx > SELF_HALF_X_M) & (np.abs(hy) < CORRIDOR_HALF_Y_M)
-        front = float(np.min(hx[ahead]) - LIDAR_X_M) if np.any(ahead) else math.inf
+        front = float(np.min(hx[ahead]) - self._lidar_x) if np.any(ahead) else math.inf
 
         f, s = FRONT_HALF_DEG, SIDE_HALF_DEG
         return front, sector(f, s), sector(-s, -f)
@@ -451,30 +540,60 @@ class FollowMeBreadcrumbNode(Node):
         m.points = [Point(x=x, y=y, z=0.05) for x, y in path]
         self._marker_pub.publish(m)
 
+    def _trail_command(self, path, person_cart, distance, caution, hits):
+        """(linear, angular) to track the trail (before obstacle handling).
+
+        Carrot on the trail; speed from the distance along the trail, capped
+        by the curvature ahead, the braking distance and the caution zone.
+        """
+        tx, ty  = self._to_cart(*point_along(path, self.lookahead))
+        heading = math.atan2(ty, tx)
+        error   = path_length(path) - self.follow_dist
+
+        trail_linear = (min(self.max_linear_vel, self.kp_linear * error)
+                        if error > self.dead_zone else 0.0)
+        trail_linear *= max(0.0, math.cos(heading))
+        trail_angular = self.kp_heading * heading
+
+        # Slow down before bends: pure-pursuit curvature κ = 2·sin(α)/d to
+        # the carrot and to a point twice as far, v ≤ curve_rate / κ
+        kappa = 0.0
+        for ahead in (self.lookahead, 2.0 * self.lookahead):
+            px, py = self._to_cart(*point_along(path, ahead))
+            d = math.hypot(px, py)
+            if d > 0.1:
+                kappa = max(kappa, 2.0 * abs(py) / (d * d))   # 2·sin(α)/d
+        if kappa > 1e-3:
+            trail_linear = min(trail_linear, self.curve_rate / kappa)
+        trail_linear = min(trail_linear, math.sqrt(
+            2.0 * self.stop_decel * max(0.0, distance - self.stop_at)))
+        if caution:
+            trail_linear = min(trail_linear, self.caution_speed)
+        return trail_linear, trail_angular
+
     # ── Control loop ──────────────────────────────────────────────────────
 
     def _control_loop(self):
         if self._mode != 'FOLLOW':
             return
+        now = self._now()
+
+        if now - self._mode_t > MODE_TIMEOUT_SEC:
+            self.get_logger().error(
+                f'[MODE] no /nav/current_mode for {now - self._mode_t:.1f}s '
+                f'(navigation_node down?) — stopping, IDLE')
+            self._mode = 'IDLE'
+            self._stop()
+            return
 
         uwb_fresh = (self._uwb_distances is not None and
-                     time.monotonic() - self._uwb_last_t < UWB_TIMEOUT_SEC)
-        if not uwb_fresh or self._cart is None:
-            self._cmd_pub.publish(Twist())
+                     now - self._uwb_last_t < self.uwb_timeout)
+        if (not uwb_fresh or not self._update_cart() or
+                self._person_odom is None or self._kf_cycles < KALMAN_WARMUP):
+            self._stop()
             return
 
-        raw = trilaterate(self._uwb_distances)
-        if raw is None:
-            self._cmd_pub.publish(Twist())
-            return
-
-        # Filter in odom: the person barely moves there between cycles
-        person_odom = tuple(self._kf.update(self._to_odom(*raw)))
-        self._kf_cycles += 1
-        if self._kf_cycles < KALMAN_WARMUP:
-            self._cmd_pub.publish(Twist())
-            return
-
+        person_odom = self._person_odom
         self._update_trail(person_odom)
         path = [self._cart[:2], *self._crumbs, person_odom]
         self._publish_trail(path)
@@ -482,56 +601,40 @@ class FollowMeBreadcrumbNode(Node):
         person_cart = self._to_cart(*person_odom)
         distance    = math.hypot(*person_cart)
 
-        # ── Hold still near the person (same hysteresis as follow_me_node)
+        # ── Hold still near the person
         if self._is_close:
-            self._is_close = distance <= CLOSE_ENOUGH_EXIT_M
-        elif distance < CLOSE_ENOUGH_ENTER_M:
+            self._is_close = distance <= self.close_exit
+        elif distance < self.close_enter:
             self._is_close = True
             self._avoiding = False
         if self._is_close:
-            self._cmd_pub.publish(Twist())
+            self._stop()
             return
 
-        # ── Carrot on the trail; speed from the distance along the trail
-        tx, ty  = self._to_cart(*point_along(path, LOOKAHEAD_M))
-        heading = math.atan2(ty, tx)
-        error   = path_length(path) - FOLLOW_DIST_M
-
-        trail_linear  = min(MAX_LINEAR_VEL, KP_LINEAR * error) if error > DEAD_ZONE_M else 0.0
-        trail_linear *= max(0.0, math.cos(heading))
-        trail_angular = KP_HEADING * heading
-
-        # Slow down before bends: pure-pursuit curvature κ = 2·sin(α)/d to
-        # the carrot and to a point twice as far, v ≤ CURVE_RATE / κ
-        kappa = 0.0
-        for ahead in (LOOKAHEAD_M, 2.0 * LOOKAHEAD_M):
-            px, py = self._to_cart(*point_along(path, ahead))
-            d = math.hypot(px, py)
-            if d > 0.1:
-                kappa = max(kappa, 2.0 * abs(py) / (d * d))   # 2·sin(α)/d
-        if kappa > 1e-3:
-            trail_linear = min(trail_linear, CURVE_RATE / kappa)
-        trail_linear = min(trail_linear, math.sqrt(
-            2.0 * STOP_DECEL * max(0.0, distance - STOP_AT_M)))
-        caution = self._caution(person_cart)
+        hits = self._hit_points(person_cart) if self._scan is not None else None
+        caution = self._caution(person_cart, now, hits)
         if caution:
-            trail_linear = min(trail_linear, CAUTION_SPEED)
-            self.get_logger().info(f'[CAUTION] {caution} ahead — {CAUTION_SPEED} m/s',
-                                   throttle_duration_sec=0.5)
+            self.get_logger().info(
+                f'[CAUTION] {caution} ahead — {self.caution_speed} m/s',
+                throttle_duration_sec=0.5)
+        trail_linear, trail_angular = self._trail_command(
+            path, person_cart, distance, caution, hits)
+        tx, ty  = self._to_cart(*point_along(path, self.lookahead))
+        heading = math.atan2(ty, tx)
 
         # ── LiDAR obstacle avoidance
-        # Same zones as follow_me_node, but turn towards the trail (the person
-        # walked there, so it is known to be free) and leave the turn as soon
-        # as the corridor is clear (checking only once a second, as follow_me_node
-        # used to, misses narrow openings while spinning at 1.2 rad/s)
-        min_front, min_left, min_right = self._obstacle_sectors(person_cart)
+        # Turn towards the trail (the person walked there, so it is known to
+        # be free) and leave the turn as soon as the corridor is clear
+        # (checking only once a second, as follow_me_node used to, misses
+        # narrow openings while spinning at 1.2 rad/s)
+        min_front, min_left, min_right = self._obstacle_sectors(person_cart, hits)
         if abs(heading) > TRAIL_SIDE_RAD:
             side = 1.0 if heading > 0.0 else -1.0
         else:
             side = 1.0 if min_left >= min_right else -1.0
 
-        if (self._avoiding and min_front >= OBSTACLE_SLOW_DIST and
-                time.monotonic() - self._avoid_start_t >= AVOID_MIN_SEC):
+        if (self._avoiding and min_front >= self.obstacle_slow_dist and
+                now - self._avoid_start_t >= AVOID_MIN_SEC):
             self._avoiding = False
             self.get_logger().info('[AVOID] Path clear — back on the trail.')
 
@@ -539,20 +642,19 @@ class FollowMeBreadcrumbNode(Node):
             turned = self._cart[2] - self._avoid_yaw0
             if abs(math.atan2(math.sin(turned), math.cos(turned))) > AVOID_MAX_TURN_RAD:
                 self._avoiding      = False
-                self._blocked_since = time.monotonic()
+                self._blocked_since = now
                 self._next_avoid    = -self._avoid_dir
                 self.get_logger().warn('[AVOID] Turned 90° and still blocked — waiting')
 
         waiting = False
         if self._avoiding:
-            linear, angular = 0.0, self._avoid_dir * MAX_ANGULAR_VEL
-        elif min_front < OBSTACLE_STOP_DIST:
-            now = time.monotonic()
+            linear, angular = 0.0, self._avoid_dir * self.max_angular_vel
+        elif min_front < self.obstacle_stop_dist:
             if self._blocked_since is None:
                 self._blocked_since = now
                 self.get_logger().warn(
                     f'[BLOCKED] Obstacle at {min_front:.2f}m — waiting')
-            if now - self._blocked_since < BLOCK_WAIT_SEC:
+            if now - self._blocked_since < self.block_wait:
                 waiting = True
                 linear, angular = 0.0, 0.0
             else:
@@ -565,13 +667,13 @@ class FollowMeBreadcrumbNode(Node):
                 self.get_logger().warn(
                     f'[AVOID] Obstacle at {min_front:.2f}m — turning '
                     f'{"LEFT" if self._avoid_dir > 0 else "RIGHT"}')
-                linear, angular = 0.0, self._avoid_dir * MAX_ANGULAR_VEL
-        elif min_front < OBSTACLE_SLOW_DIST:
-            proximity = 1.0 - (min_front - OBSTACLE_STOP_DIST) / (
-                OBSTACLE_SLOW_DIST - OBSTACLE_STOP_DIST)
+                linear, angular = 0.0, self._avoid_dir * self.max_angular_vel
+        elif min_front < self.obstacle_slow_dist:
+            proximity = 1.0 - (min_front - self.obstacle_stop_dist) / (
+                self.obstacle_slow_dist - self.obstacle_stop_dist)
             linear    = trail_linear * (1.0 - proximity)
-            if trail_linear > CRAWL_SPEED:
-                linear = max(linear, CRAWL_SPEED)
+            if trail_linear > self.crawl_speed:
+                linear = max(linear, self.crawl_speed)
             angular   = (1.0 - proximity) * trail_angular + proximity * side * AVOID_ANG_GAIN
             self.get_logger().warn(
                 f'[LIDAR] Slow zone  front={min_front:.2f}m  '
@@ -579,42 +681,41 @@ class FollowMeBreadcrumbNode(Node):
                 throttle_duration_sec=0.3)
         else:
             linear, angular = trail_linear, trail_angular
-        if min_front >= OBSTACLE_STOP_DIST:
+        if min_front >= self.obstacle_stop_dist:
             self._blocked_since = None
-        if min_front >= OBSTACLE_SLOW_DIST:
+        if min_front >= self.obstacle_slow_dist:
             self._next_avoid = None
 
         # Keep a gap beside the front half (not while turning or waiting):
         # steer away from shelves, but only slow down or stop for people
         if not self._avoiding and not waiting:
-            (gap_left, gap_right), people = self._side_gaps(person_cart)
+            (gap_left, gap_right), people = self._side_gaps(person_cart, now, hits)
             person_gap = min(people)
-            if person_gap < SIDE_KEEP_M:
+            if person_gap < self.side_keep:
                 linear, angular = 0.0, 0.0
                 self.get_logger().warn(
                     f'[SIDE] person {person_gap:.2f}m beside — stopping',
                     throttle_duration_sec=0.5)
             elif person_gap < SIDE_PERSON_SLOW_M:
-                linear = min(linear, CAUTION_SPEED)
+                linear = min(linear, self.caution_speed)
                 self.get_logger().warn(
                     f'[SIDE] person {person_gap:.2f}m beside — slowing',
                     throttle_duration_sec=0.5)
             for gap, away in ((gap_left, -1.0), (gap_right, 1.0)):
-                if gap < SIDE_KEEP_M:
-                    push     = (SIDE_KEEP_M - max(gap, 0.0)) / SIDE_KEEP_M
+                if gap < self.side_keep:
+                    push     = (self.side_keep - max(gap, 0.0)) / self.side_keep
                     angular += away * SIDE_PUSH_RATE * push
                     linear  *= 1.0 - 0.5 * push
                     self.get_logger().warn(
                         f'[SIDE] {"left" if away < 0 else "right"} gap {gap:.2f}m '
                         f'— easing away', throttle_duration_sec=0.5)
 
-        cmd           = Twist()
-        cmd.linear.x  = max(0.0, min(MAX_LINEAR_VEL, linear))
-        cmd.angular.z = max(-MAX_ANGULAR_VEL, min(MAX_ANGULAR_VEL, angular))
-        self._cmd_pub.publish(cmd)
+        cmd = self._publish(
+            max(0.0, min(self.max_linear_vel, linear)),
+            max(-self.max_angular_vel, min(self.max_angular_vel, angular)))
 
         self.get_logger().info(
-            f'[TRAIL] crumbs={len(self._crumbs)}  path={error + FOLLOW_DIST_M:.2f}m  '
+            f'[TRAIL] crumbs={len(self._crumbs)}  path={path_length(path):.2f}m  '
             f'direct={distance:.2f}m  heading={math.degrees(heading):.0f}°  '
             f'vx={cmd.linear.x:.2f}  wz={cmd.angular.z:.2f}',
             throttle_duration_sec=0.5)

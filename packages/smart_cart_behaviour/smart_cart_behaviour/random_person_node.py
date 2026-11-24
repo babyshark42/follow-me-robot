@@ -18,10 +18,11 @@ All poses (own, cart, user, other pedestrians) come from Gazebo ground truth
 
 import math
 import random
-import rclpy
-from rclpy.node import Node
+
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
+import rclpy
+from rclpy.node import Node
 
 
 # ── Supermarket static obstacle AABBs (world frame) ──────────────────────────

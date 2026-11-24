@@ -21,13 +21,14 @@ Controls:
 """
 
 import sys
-import tty
 import termios
 import threading
 import time
+import tty
+
+from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Twist
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
@@ -129,23 +130,32 @@ class CartTeleopNode(Node):
         k = key.lower() if len(key) == 1 else key
 
         if k == 'w':
-            self.send(lx=self._linear);         cprint(f'FORWARD  {self._linear:.1f}')
+            self.send(lx=self._linear)
+            cprint(f'FORWARD  {self._linear:.1f}')
         elif k == 's':
-            self.send(lx=-self._linear);        cprint(f'BACKWARD {self._linear:.1f}')
+            self.send(lx=-self._linear)
+            cprint(f'BACKWARD {self._linear:.1f}')
         elif k == 'a':
-            self.send(az=self._angular);        cprint(f'LEFT     {self._angular:.1f}')
+            self.send(az=self._angular)
+            cprint(f'LEFT     {self._angular:.1f}')
         elif k == 'd':
-            self.send(az=-self._angular);       cprint(f'RIGHT    {self._angular:.1f}')
+            self.send(az=-self._angular)
+            cprint(f'RIGHT    {self._angular:.1f}')
         elif k == 'q':
-            self.send(self._linear,  self._angular);  cprint('FWD+LEFT')
+            self.send(self._linear,  self._angular)
+            cprint('FWD+LEFT')
         elif k == 'e':
-            self.send(self._linear, -self._angular);  cprint('FWD+RIGHT')
+            self.send(self._linear, -self._angular)
+            cprint('FWD+RIGHT')
         elif k == 'z':
-            self.send(-self._linear,  self._angular); cprint('BCK+LEFT')
+            self.send(-self._linear,  self._angular)
+            cprint('BCK+LEFT')
         elif k == 'c':
-            self.send(-self._linear, -self._angular); cprint('BCK+RIGHT')
+            self.send(-self._linear, -self._angular)
+            cprint('BCK+RIGHT')
         elif k == ' ':
-            self.send();                        cprint('STOP')
+            self.send()
+            cprint('STOP')
         elif k in ('+', '='):
             self._linear  = min(self._linear  + SPEED_STEP, MAX_LINEAR)
             self._angular = min(self._angular + SPEED_STEP, 2.0)

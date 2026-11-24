@@ -12,21 +12,31 @@ person spawned PERSON_SPAWN_X/Y metres from the cart.
 
 Publishing Float32 seconds on /uwb/sim_dropout silences the tag for that
 long (signal blocked by shelves or people) to test the follow node.
+
+NLOS (non line of sight): with parameter nlos_bias_m > 0, a range whose
+straight line from anchor to tag passes through a shelf box of the world
+gets that much longer (plus nlos_noise_m of extra noise) - the signal goes
+round or through the shelf, which is what real UWB does. Needs ground truth.
+Default 0 (off).
+
+Publishes /uwb/distances as smart_cart_interfaces/UwbRanges at 20 Hz of the
+node clock (sim time under Gazebo), stamped with the measurement time.
 """
 
 import math
+import os
 import random
-import time
-import numpy as np
 
-import rclpy
-import rclpy.clock
-from rclpy.node import Node
-from nav_msgs.msg import Odometry
-from std_msgs.msg import Float32, Float32MultiArray
-from visualization_msgs.msg import Marker, MarkerArray
 from geometry_msgs.msg import Point
-from smart_cart_navigation.uwb_filter_node import ANCHORS
+from nav_msgs.msg import Odometry
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from smart_cart_interfaces.msg import UwbRanges
+from smart_cart_navigation.person_filter import ANCHORS
+from smart_cart_navigation.world_boxes import load_boxes, segment_hits_box
+from std_msgs.msg import Float32
+from visualization_msgs.msg import Marker, MarkerArray
 
 UWB_NOISE_STDDEV   = 0.08
 UWB_NOISE_BIAS     = 0.02
@@ -71,21 +81,29 @@ class UWBSimulatorNode(Node):
         self.create_subscription(Odometry, '/person/ground_truth',
                                  lambda m: self._gt_cb('person', m), 10)
 
-        self._dropout_until = 0.0
+        self._dropout_until = -1.0
+        self._nlos_bias  = self.declare_parameter('nlos_bias_m', 0.0).value
+        self._nlos_noise = self.declare_parameter('nlos_noise_m', 0.10).value
+        world = self.declare_parameter('world_file', '').value
+        self._boxes = []
+        if self._nlos_bias > 0.0:
+            if not world:
+                from ament_index_python.packages import get_package_share_directory
+                world = os.path.join(get_package_share_directory('smart_cart_gazebo'),
+                                     'worlds', 'supermarket.sdf')
+            self._boxes = load_boxes(world)
+            self.get_logger().info(
+                f'[UWB] NLOS on: +{self._nlos_bias:.2f} m behind {len(self._boxes)} shelves')
         self.create_subscription(Float32, '/uwb/sim_dropout', self._dropout_cb, 10)
 
-        self._distances_pub = self.create_publisher(Float32MultiArray, '/uwb/distances', 10)
+        self._distances_pub = self.create_publisher(UwbRanges,         '/uwb/distances', 10)
         self._distance_pub  = self.create_publisher(Float32,           '/uwb/distance',  10)
         self._angle_pub     = self.create_publisher(Float32,           '/uwb/angle',     10)
 
         # RViz marker publisher
         self._marker_pub = self.create_publisher(MarkerArray, '/uwb/markers', 10)
 
-        self.create_timer(
-            1.0 / UWB_UPDATE_HZ,
-            self._publish_uwb,
-            clock=rclpy.clock.Clock(
-                clock_type=rclpy.clock.ClockType.STEADY_TIME))
+        self.create_timer(1.0 / UWB_UPDATE_HZ, self._publish_uwb)
 
         self.get_logger().info('UWB Simulator started - publishing RViz markers on /uwb/markers')
 
@@ -146,11 +164,24 @@ class UWBSimulatorNode(Node):
                 sin_y * dx_world + cos_y * dy_world)
 
     def _dropout_cb(self, msg: Float32):
-        self._dropout_until = time.monotonic() + msg.data
+        self._dropout_until = self._now() + msg.data
         self.get_logger().warn(f'[UWB] Simulated dropout for {msg.data:.1f}s')
 
+    def _now(self):
+        return self.get_clock().now().nanoseconds * 1e-9
+
+    def _blocked(self, anchor):
+        """Check whether the line from this anchor (cart frame) to the tag crosses a shelf."""
+        if not self._boxes or not self._use_ground_truth:
+            return False
+        cx, cy, cyaw = self._gt_cart
+        c, s = math.cos(cyaw), math.sin(cyaw)
+        a = (cx + c * anchor[0] - s * anchor[1], cy + s * anchor[0] + c * anchor[1])
+        tag = self._gt_person[:2]
+        return any(segment_hits_box(a, tag, b) for b in self._boxes)
+
     def _publish_uwb(self):
-        if not self._person_ready or time.monotonic() < self._dropout_until:
+        if not self._person_ready or self._now() < self._dropout_until:
             return
 
         px, py = self._person_in_cart_frame()
@@ -176,11 +207,15 @@ class UWBSimulatorNode(Node):
         for anchor in ANCHORS:
             true_dist = float(np.linalg.norm(person_cart - anchor))
             noisy     = true_dist + UWB_NOISE_BIAS + random.gauss(0, UWB_NOISE_STDDEV)
+            if self._nlos_bias > 0.0 and self._blocked(anchor):
+                noisy += self._nlos_bias + abs(random.gauss(0, self._nlos_noise))
             noisy_distances.append(max(0.0, noisy))
 
-        dist_array      = Float32MultiArray()
-        dist_array.data = [float(d) for d in noisy_distances]
-        self._distances_pub.publish(dist_array)
+        ranges              = UwbRanges()
+        ranges.header.stamp = self.get_clock().now().to_msg()
+        ranges.header.frame_id = 'base_link'
+        ranges.ranges       = [float(d) for d in noisy_distances]
+        self._distances_pub.publish(ranges)
 
         noisy_centre  = max(0.0, centre_dist + random.gauss(0, UWB_NOISE_STDDEV * 0.5))
         dist_msg      = Float32()
@@ -196,7 +231,8 @@ class UWBSimulatorNode(Node):
         self._publish_markers(centre_dist)
 
         self.get_logger().info(
-            f'UWB[{"gt" if self._use_ground_truth else "odom"}]: odom_person=({self._person_world_x:.2f},{self._person_world_y:.2f}) '
+            f'UWB[{"gt" if self._use_ground_truth else "odom"}]: '
+            f'odom_person=({self._person_world_x:.2f},{self._person_world_y:.2f}) '
             f'cart=({self._cart_x:.2f},{self._cart_y:.2f}) '
             f'cart_frame=({px:.2f},{py:.2f}) '
             f'dist={centre_dist:.2f}m '

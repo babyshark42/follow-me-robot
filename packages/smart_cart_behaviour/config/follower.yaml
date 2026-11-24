@@ -1,0 +1,43 @@
+# Tuning of the follow-me controllers (follow_me_breadcrumb_node and
+# follow_me_mpc_node). Defaults are in TUNING in follow_me_breadcrumb_node.py;
+# every value here can also be changed at run time, e.g.
+#   ros2 param set /follow_me_breadcrumb_node caution_speed 0.25
+# The node name is matched with a wildcard so both followers read this file.
+/**:
+  ros__parameters:
+    # Following
+    follow_dist: 1.0          # m, wanted distance along the trail
+    close_enter: 1.2          # m, hold still below this straight-line distance
+    close_exit: 1.6           # m, ... until the user is this far again
+    dead_zone: 0.15           # m
+    max_linear_vel: 0.8       # m/s
+    max_angular_vel: 1.2      # rad/s
+    kp_linear: 0.6            # 1/s
+    kp_heading: 1.5           # 1/s (breadcrumb only)
+    stop_decel: 0.5           # m/s^2, braking cap v <= sqrt(2 a (d - stop_at))
+    stop_at: 1.1              # m
+    uwb_timeout: 1.0          # s
+    lookahead: 0.8            # m (breadcrumb only)
+    curve_rate: 0.8           # rad/s, v * curvature <= this
+    # LiDAR
+    obstacle_slow_dist: 1.0   # m
+    obstacle_stop_dist: 0.6   # m
+    block_wait: 2.0           # s, wait before turning away
+    caution_speed: 0.3        # m/s
+    side_keep: 0.12           # m
+    crawl_speed: 0.1          # m/s
+
+# MPC follower only (follower:=mpc). Weights tuned offline with
+# scripts/experiments/mpc_offline.py, see README section 5.
+/follow_me_mpc_node:
+  ros__parameters:
+    mpc_dt: 0.1               # s per plan step
+    mpc_horizon: 20           # steps (2 s ahead)
+    w_lat: 6.0                # sideways offset from the trail
+    w_head: 1.0               # heading error
+    w_v: 2.0                  # speed below the cap
+    w_w: 0.5                  # turn rate vs the trail's own turn rate
+    w_dv: 0.5                 # change of speed between steps
+    w_dw: 20.0                # change of turn rate between steps
+    w_slack: 2000.0           # violating the shelf corridor
+    mpc_max_heading: 0.5      # rad, trail further off the nose -> P turn

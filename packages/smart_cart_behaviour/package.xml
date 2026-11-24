@@ -2,7 +2,7 @@
 <package format="3">
   <name>smart_cart_behaviour</name>
   <version>0.1.0</version>
-  <description>Smart Cart follow-me and obstacle stop behaviour nodes</description>
+  <description>Smart Cart follow-me (breadcrumb, MPC, direct) and obstacle stop behaviour nodes</description>
   <maintainer email="wattanachaiph@gmail.com">babyshark42</maintainer>
   <license>MIT</license>
 
@@ -15,8 +15,12 @@
   <depend>std_srvs</depend>
   <depend>nav_msgs</depend>
   <depend>visualization_msgs</depend>
+  <depend>smart_cart_interfaces</depend>
+  <depend>tf2_ros</depend>
   <exec_depend>smart_cart_navigation</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
+  <!-- osqp (MPC follower) has no rosdep key: pip install osqp, see README -->
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
@@ -26,6 +30,15 @@
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>joint_state_publisher</exec_depend>
   <exec_depend>rviz2</exec_depend>
+  <exec_depend>controller_manager</exec_depend>
+  <exec_depend>gz_ros2_control</exec_depend>
+  <exec_depend>diff_drive_controller</exec_depend>
+  <exec_depend>joint_state_broadcaster</exec_depend>
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
 
   <export>
     <build_type>ament_python</build_type>
