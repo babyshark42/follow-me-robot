@@ -49,19 +49,19 @@ STAGES = [
       r'$v \leq 0.8/\kappa,\ \kappa = 2|p_y|/d^2$ (0.8 and 1.6 m ahead)$\qquad'
       r' v \leq \sqrt{2 \cdot 0.5\,(d - 1.1)}$  ($d = \Vert\hat{\mathbf{p}}\Vert$)',
       r'hold: stop when $d < 1.2$ m, start again when $d > 1.6$ m',
-      r'$\omega = 1.5\,\alpha \approx -K_P\,[e_{lat},\ e_{head}]^T,\ K_P = [1.88,\ 1.50]$'
+      r'$\omega = 1.5\,\alpha \approx -K_P\,[e_{lateral},\ e_{heading}]^T,\ K_P = [1.88,\ 1.50]$'
       r'$\ \approx\ K_{LQR}(0.6\ \mathrm{m/s}) = [1.91,\ 1.82]$  ($Q = \mathrm{diag}(4, 1),\ R = 1$)']),
     ('5  AVOID', 'LiDAR reactive', '#d63031', 'follow_me_breadcrumb_node',
-     [r'ignore hits on the cart and within 0.45 m of the person;   $r_f$ = closest in the'
+     [r'ignore hits on the cart and within 0.45 m of the person;   $r_{front}$ = closest in the'
       r' corridor $|y| < 0.35$ m ahead',
       r'caution $v \leq 0.3$: corridor hit, person-sized ($< 0.7$ m) or moving object'
       r' up to 1.5 m ahead, $|y| < 0.8$ m',
-      r'$0.6 \leq r_f < 1.0$:  $\lambda = 1 - (r_f - 0.6)/0.4,\ v^{\prime} = (1-\lambda)v,\ '
+      r'$0.6 \leq r_{front} < 1.0$:  $\lambda = 1 - (r_{front} - 0.6)/0.4,\ v^{\prime} = (1-\lambda)v,\ '
       r'\omega^{\prime} = (1-\lambda)\omega + 1.8\lambda s$  ($s$ = trail side)',
-      r'$r_f < 0.6$:  wait 2 s, then $v^{\prime} = 0,\ \omega^{\prime} = 1.2\,s$ until $r_f \geq 1.0$;'
+      r'$r_{front} < 0.6$:  wait 2 s, then $v^{\prime} = 0,\ \omega^{\prime} = 1.2\,s$ until $r_{front} \geq 1.0$;'
       r'   side gap $< 0.12$ m $\Rightarrow$ steer away']),
     ('6  SAFETY', 'speed limit', '#2d3436', 'obstacle_stop_node',
-     [r'$r_{min} = \min(\mathrm{LiDAR}\ \pm 45°,\ \mathrm{US}_L,\ \mathrm{US}_R)$'
+     [r'$r = \min(\mathrm{LiDAR}\ \pm 45°,\ \mathrm{ultrasonic}_{left},\ \mathrm{ultrasonic}_{right})$'
       r'$\qquad v_{out} = k\,v^{\prime}, \quad \omega_{out} = k\,\omega^{\prime}$',
       r'$k = 0.5\ (r < 0.8),\quad 0.8\ (r < 1.5),\quad 1$;'
       r'   $r < 0.4$: $v_{out} = 0$, $\omega_{out} = \omega^{\prime}$ (can still turn away)',

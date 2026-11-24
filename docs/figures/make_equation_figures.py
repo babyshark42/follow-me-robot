@@ -28,6 +28,8 @@ from smart_cart_navigation.person_filter import ANCHORS  # noqa: E402
 from smart_cart_behaviour import follow_me_breadcrumb_node as fb  # noqa: E402
 from smart_cart_behaviour import obstacle_stop_node as osn  # noqa: E402
 
+T = fb.TUNING            # tuning values are ROS parameters now; defaults here
+
 USER = '#1e6fd9'      # user / measurements
 CART = '#e0561b'      # cart / what the controller computes
 INK = '#1f2933'
@@ -138,13 +140,13 @@ def carrot():
     user = (1.50, 1.62)
     path = [(0.0, 0.0), *crumbs, user]
     L = fb.path_length(path)
-    t1 = fb.point_along(path, fb.LOOKAHEAD_M)
-    t2 = fb.point_along(path, 2 * fb.LOOKAHEAD_M)
+    t1 = fb.point_along(path, T['lookahead'])
+    t2 = fb.point_along(path, 2 * T['lookahead'])
     a = math.atan2(t1[1], t1[0])
     d_direct = math.hypot(*user)
     kappa = max(2 * abs(py) / (px * px + py * py) for px, py in (t1, t2))
     v_p = min(0.8, 0.6 * (L - 1.0)) * math.cos(a)
-    v = min(v_p, fb.CURVE_RATE / kappa, math.sqrt(2 * fb.STOP_DECEL * (d_direct - fb.STOP_AT_M)))
+    v = min(v_p, T['curve_rate'] / kappa, math.sqrt(2 * T['stop_decel'] * (d_direct - T['stop_at'])))
     fig, ax = plt.subplots(figsize=(8.6, 4.6))
     ax.add_patch(Rectangle((0.25, 0.85), 0.75, 1.3, fc=LIGHT, ec=MUTED, lw=0.8))
     ax.text(0.625, 1.75, 'shelf', ha='center', va='center', color=MUTED, fontsize=9)
@@ -169,9 +171,9 @@ def carrot():
     ax.text(1.95, -0.75,
             f'L = {L:.2f} m (cart → crumbs → user),  α = {a:.2f} rad\n'
             f'P-law:  min(0.8, 0.6·(L − 1))·cos α = {v_p:.2f} m/s\n'
-            f'curve:  κ = {kappa:.2f} 1/m  →  0.8/κ = {fb.CURVE_RATE / kappa:.2f} m/s\n'
+            f'curve:  κ = {kappa:.2f} 1/m  →  0.8/κ = {T['curve_rate'] / kappa:.2f} m/s\n'
             f'brake:  √(2·0.5·(d − 1.1)) = '
-            f'{math.sqrt(2 * fb.STOP_DECEL * (d_direct - fb.STOP_AT_M)):.2f} m/s\n'
+            f'{math.sqrt(2 * T['stop_decel'] * (d_direct - T['stop_at'])):.2f} m/s\n'
             f'→ v = {v:.2f} m/s (the lowest),  ω = 1.5·α = {1.5 * a:.2f} rad/s',
             fontsize=8.5, color=INK, va='bottom',
             bbox=dict(boxstyle='round,pad=0.5', fc='#f4f5f7', ec=LIGHT))
@@ -191,13 +193,13 @@ def carrot():
 
 def speed():
     d = np.linspace(0.8, 3.5, 400)
-    p_law = np.clip(fb.KP_LINEAR * (d - fb.FOLLOW_DIST_M), 0, fb.MAX_LINEAR_VEL)
-    p_law[d - fb.FOLLOW_DIST_M <= fb.DEAD_ZONE_M] = 0
-    brake = np.sqrt(2 * fb.STOP_DECEL * np.clip(d - fb.STOP_AT_M, 0, None))
+    p_law = np.clip(T['kp_linear'] * (d - T['follow_dist']), 0, T['max_linear_vel'])
+    p_law[d - T['follow_dist'] <= T['dead_zone']] = 0
+    brake = np.sqrt(2 * T['stop_decel'] * np.clip(d - T['stop_at'], 0, None))
     v = np.minimum(p_law, brake)
     fig, ax = plt.subplots(figsize=(8.2, 3.9))
-    ax.axvspan(0.8, fb.CLOSE_ENOUGH_ENTER_M, color=LIGHT, alpha=0.6, lw=0)
-    ax.axvspan(fb.CLOSE_ENOUGH_ENTER_M, fb.CLOSE_ENOUGH_EXIT_M, color=LIGHT, alpha=0.25, lw=0)
+    ax.axvspan(0.8, T['close_enter'], color=LIGHT, alpha=0.6, lw=0)
+    ax.axvspan(T['close_enter'], T['close_exit'], color=LIGHT, alpha=0.25, lw=0)
     ax.text(0.83, 0.86, 'hold:\ncart stops', fontsize=8.5, color=INK)
     ax.text(1.23, 0.86, 'hysteresis:\nstays stopped\nuntil d > 1.6', fontsize=8.5, color=INK,
             va='top')
@@ -239,11 +241,11 @@ def lidar_zones():
                 arrowprops=dict(arrowstyle='-', color='#d9a43a', lw=0.8))
     ax.add_patch(Rectangle((bumper, -fb.CORRIDOR_HALF_Y_M), 2.6,
                            2 * fb.CORRIDOR_HALF_Y_M, fc='none', ec=CART, lw=1.2, ls='--'))
-    ax.annotate('corridor |y| < 0.35 m: r_f = closest hit in it', (bumper + 2.6, 0.2),
-                (2.0, 1.25), color=CART, fontsize=8,
+    ax.annotate('corridor |y| < 0.35 m:\nr_front = closest hit in it', (bumper + 2.6, 0.2),
+                (2.0, 1.15), color=CART, fontsize=8,
                 arrowprops=dict(arrowstyle='-', color=CART, lw=0.8))
-    for r, lab, y in ((fb.OBSTACLE_STOP_DIST, 'r_f < 0.6 m: wait 2 s, then turn', -1.05),
-                      (fb.OBSTACLE_SLOW_DIST, 'r_f < 1.0 m: slow down + steer', -1.3)):
+    for r, lab, y in ((T['obstacle_stop_dist'], 'r_front < 0.6 m: wait 2 s, then turn', -1.05),
+                      (T['obstacle_slow_dist'], 'r_front < 1.0 m: slow down + steer', -1.3)):
         ax.plot([lx + r] * 2, [-fb.CORRIDOR_HALF_Y_M, fb.CORRIDOR_HALF_Y_M],
                 color=CART, lw=1.8)
         ax.annotate(lab, (lx + r, -fb.CORRIDOR_HALF_Y_M), (lx + r + 0.1, y), color=CART,
@@ -254,7 +256,7 @@ def lidar_zones():
     ax.annotate('hits on the cart\'s own body: ignored', (-0.3, fb.SELF_HALF_Y_M),
                 (-0.75, 0.75), color=MUTED, fontsize=8,
                 arrowprops=dict(arrowstyle='-', color=MUTED, lw=0.8))
-    ax.add_patch(Rectangle((SIDE_FROM, -fb.CART_HALF_Y_M - fb.SIDE_KEEP_M), SIDE_LEN, fb.SIDE_KEEP_M,
+    ax.add_patch(Rectangle((SIDE_FROM, -fb.CART_HALF_Y_M - T['side_keep']), SIDE_LEN, T['side_keep'],
                            fc='#f6c3ae', ec='none'))
     ax.annotate('keep 0.12 m beside the front half', (0.2, -0.36), (-0.75, -0.8),
                 color=CART, fontsize=8, arrowprops=dict(arrowstyle='-', color=CART, lw=0.8))
