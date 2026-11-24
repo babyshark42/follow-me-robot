@@ -109,8 +109,9 @@ def generate_launch_description():
             description='false = Gazebo server only (headless) and no RViz'),
 
         DeclareLaunchArgument(
-            'follower', default_value='breadcrumb', choices=['breadcrumb', 'mpc', 'direct'],
+            'follower', default_value='breadcrumb', choices=['breadcrumb', 'lqr', 'mpc', 'direct'],
             description="breadcrumb = follow the user's trail (P control), "
+                        'lqr = follow the trail with LQR steering, '
                         'mpc = follow the trail with MPC, '
                         'direct = drive straight at the user'),
 
@@ -275,6 +276,15 @@ def generate_launch_description():
                 parameters=[follower_config,
                             {'use_sim_time': True, 'person_filter': person_filter}],
                 condition=IfCondition(EqualsSubstitution(follower, 'breadcrumb')),
+            ),
+            Node(
+                package='smart_cart_behaviour',
+                executable='follow_me_lqr_node',
+                name='follow_me_lqr_node',
+                output='screen',
+                parameters=[follower_config,
+                            {'use_sim_time': True, 'person_filter': person_filter}],
+                condition=IfCondition(EqualsSubstitution(follower, 'lqr')),
             ),
             Node(
                 package='smart_cart_behaviour',

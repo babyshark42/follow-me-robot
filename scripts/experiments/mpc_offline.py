@@ -2,8 +2,8 @@
 """
 Offline twin of the simulation for tuning and comparing the followers.
 
-Runs the real follower nodes (follow_me_breadcrumb_node = P, and
-follow_me_mpc_node = MPC) without Gazebo: the user walks a route of
+Runs the real follower nodes (follow_me_breadcrumb_node = P,
+follow_me_lqr_node = LQR and follow_me_mpc_node = MPC) without Gazebo: the user walks a route of
 compare_followers.py at 0.6 m/s, the LiDAR is ray-cast against the shelf
 boxes of the world and the user's body, UWB ranges get the simulator's
 noise, and the cart is a unicycle with the DiffDrive limits (1.0 m/s^2,
@@ -13,6 +13,11 @@ tune, then confirm in Gazebo with compare_followers.py.
     python3 scripts/experiments/mpc_offline.py                 # uturn, tight, walkback
     python3 scripts/experiments/mpc_offline.py --route tight
     python3 scripts/experiments/mpc_offline.py --set w_lat=10 w_dw=0.5   # MPC weights
+    python3 scripts/experiments/mpc_offline.py breadcrumb lqr --set lqr_q_lat=8
+    python3 scripts/experiments/mpc_offline.py --lqr-sweep    # Q/R trade-off figure
+
+track = RMS distance from the cart to the path the user walked (how closely
+it follows the trail), |w| = mean turn rate (control effort).
 """
 
 import math
@@ -26,6 +31,7 @@ from smart_cart_interfaces.msg import UwbRanges
 from std_msgs.msg import String
 
 from smart_cart_behaviour.follow_me_breadcrumb_node import FollowMeBreadcrumbNode
+from smart_cart_behaviour.follow_me_lqr_node import FollowMeLqrNode
 from smart_cart_behaviour.follow_me_mpc_node import FollowMeMpcNode
 from smart_cart_navigation.person_filter import ANCHORS
 
@@ -98,7 +104,7 @@ def scan_msg(ranges):
 def run(kind, route, seed=1):
     """Follow one route with one follower; parameters come from rclpy.init."""
     rng = np.random.default_rng(seed)
-    node = (FollowMeMpcNode if kind == 'mpc' else FollowMeBreadcrumbNode)()
+    node = {'mpc': FollowMeMpcNode, 'lqr': FollowMeLqrNode}.get(kind, FollowMeBreadcrumbNode)()
     sim_t = 0.0
     node._now = lambda: sim_t
     node._update_cart = lambda: True
@@ -166,18 +172,66 @@ def run(kind, route, seed=1):
     gaps = [clearance(c, boxes) for _, c, _, _, _ in trace]
     final = math.dist(trace[-1][1][:2], trace[-1][2])
     ws = np.array([t[4] for t in trace])
+    # Tracking: distance from the cart (while moving) to the user's path
+    walked = np.array([u for _, _, u, _, _ in trace])
+    moving = [c[:2] for _, c, _, v, _ in trace if v > 0.1]
+    track = (float(np.sqrt(np.mean([np.min(np.linalg.norm(walked - np.array(c), axis=1)) ** 2
+                                    for c in moving[::4]])))
+             if moving else math.nan)
     return {
         'kind': kind, 'route': route, 'trace': trace,
         'reached': not wps and final <= REACHED_M,
         'min_gap': min(gaps), 'final': final, 'time': trace[-1][0],
         'min_user': min(person_gap(c, u) for _, c, u, _, _ in trace),
         'mean_abs_dw': float(np.mean(np.abs(np.diff(ws)))) / DT,
+        'track': track, 'mean_abs_w': float(np.mean(np.abs(ws))),
         'solve_ms': (float(np.median(solve_ms)), float(np.max(solve_ms))) if solve_ms else None,
     }
 
 
+def lqr_sweep():
+    """Q/R trade-off of the LQR follower on the tight route -> figure."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    q_lats = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0]
+    rows = []
+    for q in q_lats:
+        rclpy.init(args=['--ros-args', '-p', f'lqr_q_lat:={q}'])
+        r = run('lqr', 'tight')
+        rclpy.shutdown()
+        rows.append((q, r))
+        print(f"q_lat={q:5.1f}  reached={r['reached']}  track={r['track']:.3f} m  "
+              f"|w|={r['mean_abs_w']:.3f}  |dw/dt|={r['mean_abs_dw']:.2f}  "
+              f"gap={r['min_gap']:.2f}", flush=True)
+    rclpy.init()
+    p = run('breadcrumb', 'tight')
+    rclpy.shutdown()
+    fig, ax = plt.subplots(figsize=(6.4, 4.2))
+    ax.plot([r['mean_abs_dw'] for _, r in rows], [r['track'] for _, r in rows], 'o-',
+            color='#1e6fd9', label='LQR, q_head = 1, r = 1')
+    for q, r in rows:
+        ax.annotate(f'q_lat={q:g}', (r['mean_abs_dw'], r['track']), fontsize=8,
+                    xytext=(4, 4), textcoords='offset points')
+    ax.plot([p['mean_abs_dw']], [p['track']], 's', color='#e0561b', label='P (breadcrumb)')
+    ax.set_xlabel('steering activity |dω/dt| [rad/s²]  (less = smoother)')
+    ax.set_ylabel('distance from the user\'s path, RMS [m]')
+    ax.set_title('tight route, offline: tracking against steering effort', fontsize=10)
+    ax.grid(alpha=0.3)
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..',
+                       'docs', 'media', 'lqr_tradeoff.png')
+    fig.savefig(out, dpi=130)
+    print(f"P: track={p['track']:.3f} |dw/dt|={p['mean_abs_dw']:.2f} gap={p['min_gap']:.2f}")
+    print('wrote', os.path.normpath(out))
+
+
 def main():
     args = sys.argv[1:]
+    if '--lqr-sweep' in args:
+        lqr_sweep()
+        return
     routes = ['uturn', 'tight', 'walkback']
     if '--route' in args:
         i = args.index('--route')
@@ -190,17 +244,18 @@ def main():
             k, val = kv.split('=')
             overrides[k] = float(val)
         del args[i:]
-    kinds = args or ['breadcrumb', 'mpc']
+    kinds = args or ['breadcrumb', 'lqr', 'mpc']
     rclpy.init(args=['--ros-args'] + [x for k, v in overrides.items()
                                       for x in ('-p', f'{k}:={v}')])
     print(f"{'route':<9} {'follower':<11} {'reached':>7} {'min gap':>8} {'stop at':>8} "
-          f"{'user gap':>9} {'|dw/dt|':>8} {'time':>6} {'solve ms':>12}")
+          f"{'user gap':>9} {'track':>6} {'|w|':>5} {'|dw/dt|':>8} {'time':>6} {'solve ms':>12}")
     for route in routes:
         for kind in kinds:
             r = run(kind, route)
             sm = f"{r['solve_ms'][0]:.1f}/{r['solve_ms'][1]:.1f}" if r['solve_ms'] else '-'
             print(f"{route:<9} {kind:<11} {str(r['reached']):>7} {r['min_gap']:8.2f} "
-                  f"{r['final']:8.2f} {r['min_user']:9.2f} {r['mean_abs_dw']:8.2f} "
+                  f"{r['final']:8.2f} {r['min_user']:9.2f} {r['track']:6.3f} "
+                  f"{r['mean_abs_w']:5.2f} {r['mean_abs_dw']:8.2f} "
                   f"{r['time']:6.1f} {sm:>12}", flush=True)
     rclpy.shutdown()
 

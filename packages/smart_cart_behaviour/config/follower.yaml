@@ -27,6 +27,15 @@
     side_keep: 0.12           # m
     crawl_speed: 0.1          # m/s
 
+# LQR follower only (follower:=lqr). Steering w = v*kappa - K(v) [e_lat, e_head],
+# K from the discrete Riccati equation; speed as above.
+/follow_me_lqr_node:
+  ros__parameters:
+    lqr_q_lat: 4.0            # sideways offset from the trail
+    lqr_q_head: 1.0           # heading error
+    lqr_r: 1.0                # turn rate (control effort)
+    lqr_max_heading: 0.5      # rad, trail further off the nose -> P turn
+
 # MPC follower only (follower:=mpc). Weights tuned offline with
 # scripts/experiments/mpc_offline.py, see README section 5.
 /follow_me_mpc_node:

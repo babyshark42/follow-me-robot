@@ -48,7 +48,9 @@ STAGES = [
       r'$\quad v = \min(0.8,\ 0.6\,(L - 1.0))\max(0, \cos\alpha), \quad \omega = 1.5\,\alpha$',
       r'$v \leq 0.8/\kappa,\ \kappa = 2|p_y|/d^2$ (0.8 and 1.6 m ahead)$\qquad'
       r' v \leq \sqrt{2 \cdot 0.5\,(d - 1.1)}$  ($d = \Vert\hat{\mathbf{p}}\Vert$)',
-      r'hold: stop when $d < 1.2$ m, start again when $d > 1.6$ m']),
+      r'hold: stop when $d < 1.2$ m, start again when $d > 1.6$ m',
+      r'$\omega = 1.5\,\alpha \approx -K_P\,[e_{lat},\ e_{head}]^T,\ K_P = [1.88,\ 1.50]$'
+      r'$\ \approx\ K_{LQR}(0.6\ \mathrm{m/s}) = [1.91,\ 1.82]$  ($Q = \mathrm{diag}(4, 1),\ R = 1$)']),
     ('5  AVOID', 'LiDAR reactive', '#d63031', 'follow_me_breadcrumb_node',
      [r'ignore hits on the cart and within 0.45 m of the person;   $r_f$ = closest in the'
       r' corridor $|y| < 0.35$ m ahead',
@@ -63,7 +65,8 @@ STAGES = [
       r'$\qquad v_{out} = k\,v^{\prime}, \quad \omega_{out} = k\,\omega^{\prime}$',
       r'$k = 0.5\ (r < 0.8),\quad 0.8\ (r < 1.5),\quad 1$;'
       r'   $r < 0.4$: $v_{out} = 0$, $\omega_{out} = \omega^{\prime}$ (can still turn away)',
-      r'LiDAR silent > 0.5 s $\Rightarrow$ $k = 0$;   only in FOLLOW mode, UWB lost > 5 s $\Rightarrow$ IDLE']),
+      r'LiDAR silent > 0.5 s $\Rightarrow$ hold still (no turning);   UWB lost > 5 s $\Rightarrow$ IDLE;'
+      r'   no mode > 1.5 s $\Rightarrow$ follower stops']),
 ]
 
 ARROWS = ['URDF / SDF', r'/uwb/distances  $d_0, \ldots, d_3$', r'$\hat{\mathbf{p}}$ in odom',
