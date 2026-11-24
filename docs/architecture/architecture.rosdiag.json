@@ -330,6 +330,13 @@
      "name": "p1",
      "type": "string",
      "defaultValue": "",
+     "description": "rear ultrasonic (bumper layout) gates backing up"
+    },
+    {
+     "id": "param_6_2",
+     "name": "p2",
+     "type": "string",
+     "defaultValue": "",
      "description": "LiDAR stale > 0.5 s -> hold still, no turning"
     }
    ],
@@ -702,6 +709,15 @@
   },
   {
    "id": "ep_31",
+   "nodeId": "node_6",
+   "role": "subscriber",
+   "name": "/ultrasonic/rear_{left,right}",
+   "nameScope": "absolute",
+   "interface": "sensor_msgs/msg/LaserScan",
+   "note": ""
+  },
+  {
+   "id": "ep_32",
    "nodeId": "node_7",
    "role": "publisher",
    "name": "/<ns>/cmd_vel",
@@ -710,19 +726,10 @@
    "note": "@10Hz"
   },
   {
-   "id": "ep_32",
-   "nodeId": "node_7",
-   "role": "subscriber",
-   "name": "/<ns>/ground_truth",
-   "nameScope": "absolute",
-   "interface": "nav_msgs/msg/Odometry",
-   "note": ""
-  },
-  {
    "id": "ep_33",
    "nodeId": "node_7",
    "role": "subscriber",
-   "name": "/smart_cart/ground_truth",
+   "name": "/<ns>/ground_truth",
    "nameScope": "absolute",
    "interface": "nav_msgs/msg/Odometry",
    "note": ""
@@ -731,7 +738,7 @@
    "id": "ep_34",
    "nodeId": "node_7",
    "role": "subscriber",
-   "name": "/person/ground_truth",
+   "name": "/smart_cart/ground_truth",
    "nameScope": "absolute",
    "interface": "nav_msgs/msg/Odometry",
    "note": ""
@@ -740,13 +747,22 @@
    "id": "ep_35",
    "nodeId": "node_7",
    "role": "subscriber",
-   "name": "/<other>/ground_truth",
+   "name": "/person/ground_truth",
    "nameScope": "absolute",
    "interface": "nav_msgs/msg/Odometry",
    "note": ""
   },
   {
    "id": "ep_36",
+   "nodeId": "node_7",
+   "role": "subscriber",
+   "name": "/<other>/ground_truth",
+   "nameScope": "absolute",
+   "interface": "nav_msgs/msg/Odometry",
+   "note": ""
+  },
+  {
+   "id": "ep_37",
    "nodeId": "node_8",
    "role": "publisher",
    "name": "/tf_static",
@@ -755,7 +771,7 @@
    "note": ""
   },
   {
-   "id": "ep_37",
+   "id": "ep_38",
    "nodeId": "node_8",
    "role": "publisher",
    "name": "/robot_description",
@@ -764,7 +780,7 @@
    "note": ""
   },
   {
-   "id": "ep_38",
+   "id": "ep_39",
    "nodeId": "node_8",
    "role": "subscriber",
    "name": "/joint_states",
@@ -773,7 +789,7 @@
    "note": ""
   },
   {
-   "id": "ep_39",
+   "id": "ep_40",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/person/odom",
@@ -782,7 +798,7 @@
    "note": ""
   },
   {
-   "id": "ep_40",
+   "id": "ep_41",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/<ns>/ground_truth",
@@ -791,7 +807,7 @@
    "note": ""
   },
   {
-   "id": "ep_41",
+   "id": "ep_42",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/odom",
@@ -800,7 +816,7 @@
    "note": ""
   },
   {
-   "id": "ep_42",
+   "id": "ep_43",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/smart_cart/ground_truth",
@@ -809,7 +825,7 @@
    "note": ""
   },
   {
-   "id": "ep_43",
+   "id": "ep_44",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/person/ground_truth",
@@ -818,7 +834,7 @@
    "note": ""
   },
   {
-   "id": "ep_44",
+   "id": "ep_45",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/joint_states",
@@ -827,7 +843,7 @@
    "note": ""
   },
   {
-   "id": "ep_45",
+   "id": "ep_46",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/tf",
@@ -836,7 +852,7 @@
    "note": ""
   },
   {
-   "id": "ep_46",
+   "id": "ep_47",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/clock",
@@ -845,7 +861,7 @@
    "note": ""
   },
   {
-   "id": "ep_47",
+   "id": "ep_48",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/scan",
@@ -854,7 +870,7 @@
    "note": ""
   },
   {
-   "id": "ep_48",
+   "id": "ep_49",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/ultrasonic/left",
@@ -863,7 +879,7 @@
    "note": ""
   },
   {
-   "id": "ep_49",
+   "id": "ep_50",
    "nodeId": "node_9",
    "role": "publisher",
    "name": "/ultrasonic/right",
@@ -872,7 +888,7 @@
    "note": ""
   },
   {
-   "id": "ep_50",
+   "id": "ep_51",
    "nodeId": "node_9",
    "role": "subscriber",
    "name": "/person/cmd_vel",
@@ -881,7 +897,7 @@
    "note": ""
   },
   {
-   "id": "ep_51",
+   "id": "ep_52",
    "nodeId": "node_9",
    "role": "subscriber",
    "name": "/<ns>/cmd_vel",
@@ -890,7 +906,7 @@
    "note": ""
   },
   {
-   "id": "ep_52",
+   "id": "ep_53",
    "nodeId": "node_9",
    "role": "subscriber",
    "name": "/cmd_vel",
