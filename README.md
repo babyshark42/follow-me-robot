@@ -241,11 +241,11 @@ ros2 run smart_cart_behaviour teleop_person_node
 | `STOP` | หยุดนิ่งจนกว่าจะกดปุ่ม 2 อีกครั้ง |
 | `MANUAL` | ขับรถเองด้วย `cart_teleop_node` (ดูด้านล่าง) |
 
-ปุ่มรีโมตเรียก ROS service ของ `navigation_node` (`std_srvs/srv/Trigger`) ตัวละโหมด คือ `/nav/set_idle`, `/nav/set_follow`, `/nav/set_stop`, `/nav/set_manual` คำตอบบอกว่าเปลี่ยนโหมดได้หรือไม่ เช่น FOLLOW จะถูกปฏิเสธถ้ายังไม่ได้ยินสัญญาณ UWB สั่งเองจาก terminal ก็ได้
+ปุ่มรีโมตเรียก ROS service `/nav/set_mode` ของ `navigation_node` (type `smart_cart_interfaces/srv/SetMode` ที่เขียนเอง) ส่งชื่อโหมดไปใน request (`IDLE`, `FOLLOW`, `STOP`, `MANUAL`) คำตอบบอกว่าเปลี่ยนโหมดได้หรือไม่ (`success`, `message`) และตอนนี้อยู่โหมดไหน (`current_mode`) เช่น FOLLOW จะถูกปฏิเสธถ้ายังไม่ได้ยินสัญญาณ UWB และชื่อโหมดที่ไม่รู้จักก็ถูกปฏิเสธ สั่งเองจาก terminal ก็ได้
 
 ```bash
-ros2 service call /nav/set_follow std_srvs/srv/Trigger
-# response: success=True, message='mode=FOLLOW'
+ros2 service call /nav/set_mode smart_cart_interfaces/srv/SetMode "{mode: FOLLOW}"
+# response: success=True, message='mode=FOLLOW', current_mode='FOLLOW'
 ```
 
 ดูสถานะ
@@ -616,7 +616,7 @@ v' = (1 − λ)·v
 
 ### 5.5 โหมดและ watchdog (`navigation_node`)
 
-State machine 4 สถานะ `IDLE / FOLLOW / STOP / MANUAL` เปลี่ยนผ่าน service `/nav/set_<mode>` ที่ปุ่มรีโมตเรียก (MANUAL เรียกจาก `cart_teleop_node` ตอนเริ่ม และ IDLE ตอนออก) FOLLOW จะถูกปฏิเสธถ้าไม่ได้ยิน UWB ในช่วง 1 s ล่าสุด ส่งโหมดออกทาง `/nav/current_mode` ทันทีที่เปลี่ยนและซ้ำทุก 0.5 s ใน IDLE และ STOP จะส่งความเร็ว 0 ใน FOLLOW ถ้าไม่ได้ยิน UWB นานกว่า 5 s จะกลับเป็น IDLE เอง
+State machine 4 สถานะ `IDLE / FOLLOW / STOP / MANUAL` เปลี่ยนผ่าน service `/nav/set_mode` ที่ปุ่มรีโมตเรียก (MANUAL เรียกจาก `cart_teleop_node` ตอนเริ่ม และ IDLE ตอนออก) FOLLOW จะถูกปฏิเสธถ้าไม่ได้ยิน UWB ในช่วง 1 s ล่าสุด ส่งโหมดออกทาง `/nav/current_mode` ทันทีที่เปลี่ยนและซ้ำทุก 0.5 s ใน IDLE และ STOP จะส่งความเร็ว 0 ใน FOLLOW ถ้าไม่ได้ยิน UWB นานกว่า 5 s จะกลับเป็น IDLE เอง
 
 `/nav/current_mode` ที่ส่งซ้ำทุก 0.5 s ใช้เป็น heartbeat ด้วย ถ้า follower ไม่ได้รับนานกว่า 1.5 s (`navigation_node` ล่ม) follower จะถือว่าเป็น IDLE และหยุดรถเอง เดิม follower จะค้างโหมด FOLLOW ตลอด ปุ่ม STOP กดแล้วไม่มีผล ส่วน `/nav/status` เป็น message `smart_cart_interfaces/msg/NavStatus` (โหมด, เห็นผู้ใช้ไหม, ตำแหน่งรถ, ระยะที่วิ่งไป) แทน String ที่ต้องแยกข้อความเอง
 
@@ -915,14 +915,14 @@ LQR ตามทันทุกรอบที่รันและไม่แ�
 
 **topic, service, action ใช้ตรงไหน**
 - **topic:** ข้อมูลที่ไหลต่อเนื่อง ได้แก่ UWB 20 Hz, LiDAR 10 Hz, คำสั่งความเร็ว 20 Hz, pose และสถานะโหมด
-- **service:** การเปลี่ยนโหมด เป็นคำสั่งสั้น ๆ ที่ผู้สั่งควรรู้ทันทีว่าสำเร็จไหม (`std_srvs/srv/Trigger` ตัวละโหมด) เดิมใช้ topic `/nav/mode_cmd` ซึ่งถ้าส่งก่อน node จะเจอกัน คำสั่งจะหายไปเงียบ ๆ และไม่รู้ว่าถูกปฏิเสธหรือเปล่า
+- **service:** การเปลี่ยนโหมด เป็นคำสั่งสั้น ๆ ที่ผู้สั่งควรรู้ทันทีว่าสำเร็จไหม (service เดียว `/nav/set_mode` type `SetMode` ที่เขียนเอง รับชื่อโหมดและตอบโหมดปัจจุบันกลับมา) เดิมใช้ topic `/nav/mode_cmd` ซึ่งถ้าส่งก่อน node จะเจอกัน คำสั่งจะหายไปเงียบ ๆ และไม่รู้ว่าถูกปฏิเสธหรือเปล่า
 - **action:** ไม่มี action ใช้กับงานที่ใช้เวลาและมีจุดจบ เช่น "ไปที่ชั้นวาง A" ระบบนี้ไม่มีแผนที่และ navigation จึงไม่มีงานแบบนั้น การตามผู้ใช้ทำไปเรื่อย ๆ ไม่มีจุดจบ
 
 ### Packages
 
 | Package | Build type | เนื้อหา |
 |---|---|---|
-| `smart_cart_interfaces` | ament_cmake (rosidl) | message ของระบบ: `UwbRanges.msg` (header + ระยะ 4 ค่า), `NavStatus.msg` (โหมด, เห็นผู้ใช้ไหม, ตำแหน่งรถ, ระยะที่วิ่งไป) |
+| `smart_cart_interfaces` | ament_cmake (rosidl) | interface ของระบบ: `UwbRanges.msg` (header + ระยะ 4 ค่า), `NavStatus.msg` (โหมด, เห็นผู้ใช้ไหม, ตำแหน่งรถ, ระยะที่วิ่งไป), `SetMode.srv` (ขอเปลี่ยนโหมด) |
 | `smart_cart_description` | ament_cmake | URDF/Xacro ของรถ: diff drive (gz หรือ ros2_control), LiDAR, ultrasonic 2 ตัว และ plugin ground truth |
 | `smart_cart_gazebo` | ament_cmake | World ซูเปอร์มาร์เก็ต, model ของผู้ใช้และคนเดินสุ่ม, config ของ bridge, ros2_control และ RViz |
 | `smart_cart_navigation` | ament_python | `navigation_node`, `uwb_simulator_node`, Kalman filter และตำแหน่ง anchor ที่ใช้ร่วมกัน (`person_filter.py`), กล่องชั้นวางจาก world (`world_boxes.py`) |
@@ -947,8 +947,10 @@ LQR ตามทันทุกรอบที่รันและไม่แ�
 
 | Service | Type | Client → Server |
 |---|---|---|
-| `/nav/set_idle`, `/nav/set_follow`, `/nav/set_stop` | `std_srvs/srv/Trigger` | teleop_person_node (ปุ่ม 3, 2, 1) → navigation_node |
-| `/nav/set_manual`, `/nav/set_idle` | `std_srvs/srv/Trigger` | cart_teleop_node (ตอนเริ่ม, ตอนออก) → navigation_node |
+| `/nav/set_mode` | `smart_cart_interfaces/srv/SetMode` | teleop_person_node (ปุ่ม 1, 2, 3 = STOP, FOLLOW, IDLE) → navigation_node |
+| `/nav/set_mode` | `smart_cart_interfaces/srv/SetMode` | cart_teleop_node (MANUAL ตอนเริ่ม, IDLE ตอนออก) → navigation_node |
+
+`SetMode.srv`: request `string mode` · response `bool success`, `string message`, `string current_mode`
 
 ### Topics
 
@@ -1058,7 +1060,7 @@ LQR ตามทันทุกรอบที่รันและไม่แ�
 - เพิ่มความเร็วเข้าไปใน state ของ Kalman แก้ปัญหาข้อ 3 และรวม IMU หรือทำ localization แก้ปัญหาข้อ 4
 - MPC: linearize รอบแผนรอบก่อนด้วยมุมจริง (SQP) แทนสมมติมุมเล็ก ให้ MPC รู้ factor ของ safety layer และทดสอบหลายรอบกว่านี้ แก้ปัญหาข้อ 8
 - launch ใช้เวลาหน่วงคงที่ ถ้าเครื่องช้าอาจ spawn ไม่ทัน
-- ส่วน hardware (micro-ROS บน STM32 เช่น ปุ่มรีโมตจริงที่เรียก `/nav/set_*`) ยังไม่ได้ทำ
+- ส่วน hardware (micro-ROS บน STM32 เช่น ปุ่มรีโมตจริงที่เรียก `/nav/set_mode`) ยังไม่ได้ทำ
 
 ---
 

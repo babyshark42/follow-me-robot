@@ -3,7 +3,7 @@
 <package format="3">
   <name>smart_cart_interfaces</name>
   <version>0.1.0</version>
-  <description>Messages of the Smart Cart: UWB ranges and navigation status</description>
+  <description>Interfaces of the Smart Cart: UWB ranges, navigation status and the mode service</description>
   <maintainer email="wattanachaiph@gmail.com">babyshark42</maintainer>
   <license>MIT</license>
 

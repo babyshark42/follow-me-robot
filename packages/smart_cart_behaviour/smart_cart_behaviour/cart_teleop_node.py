@@ -29,8 +29,8 @@ import tty
 from geometry_msgs.msg import Twist
 import rclpy
 from rclpy.node import Node
+from smart_cart_interfaces.srv import SetMode
 from std_msgs.msg import String
-from std_srvs.srv import Trigger
 
 
 LINEAR_SPEED  = 0.3
@@ -78,9 +78,8 @@ class CartTeleopNode(Node):
         self._linear  = LINEAR_SPEED
         self._angular = ANGULAR_SPEED
         self._pub      = self.create_publisher(Twist, '/cmd_vel_raw', 10)
-        self._set_manual  = self.create_client(Trigger, '/nav/set_manual')
-        self._set_idle    = self.create_client(Trigger, '/nav/set_idle')
-        self._manual_req  = None          # pending /nav/set_manual call
+        self._set_mode    = self.create_client(SetMode, '/nav/set_mode')
+        self._manual_req  = None          # pending /nav/set_mode MANUAL call
         self._manual_ok   = False
         self._cmd         = Twist()
         self._mode        = None
@@ -103,11 +102,12 @@ class CartTeleopNode(Node):
             if self._manual_req is not None and self._manual_req.done():
                 res = self._manual_req.result()
                 self._manual_ok = res is not None and res.success
-                cprint(f'[CartTeleop] /nav/set_manual -> {res.message if res else "no reply"}')
+                reply = res.message if res else 'no reply'
+                cprint(f'[CartTeleop] /nav/set_mode MANUAL -> {reply}')
                 self._manual_req = None
             if not self._manual_ok and self._manual_req is None and \
-                    self._set_manual.service_is_ready():
-                self._manual_req = self._set_manual.call_async(Trigger.Request())
+                    self._set_mode.service_is_ready():
+                self._manual_req = self._set_mode.call_async(SetMode.Request(mode='MANUAL'))
         cprint(f'[CartTeleop] linear={self._linear:.1f}  angular={self._angular:.1f}')
 
     def _mode_cb(self, msg):
@@ -167,8 +167,8 @@ class CartTeleopNode(Node):
 
     def stop(self):
         self._pub.publish(Twist())
-        if self._set_idle.service_is_ready():
-            done = self._set_idle.call_async(Trigger.Request())
+        if self._set_mode.service_is_ready():
+            done = self._set_mode.call_async(SetMode.Request(mode='IDLE'))
             for _ in range(20):                    # the spin thread answers it
                 if done.done():
                     break

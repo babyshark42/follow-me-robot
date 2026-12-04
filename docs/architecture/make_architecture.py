@@ -37,8 +37,7 @@ NODES = [
                ('/remote/button', 'std_msgs/String', 'no subscriber'),
                ('/remote/button_int', 'std_msgs/Int32', 'no subscriber')],
          subs=[('/person/odom', 'nav_msgs/Odometry')],
-         clis=[('/nav/set_<mode>', 'std_srvs/Trigger', 'key 1/2/3 = stop/follow/idle')],
-         modes=['stop', 'follow', 'idle'],
+         clis=[('/nav/set_mode', 'smart_cart_interfaces/SetMode', 'keys 1/2/3')],
          params=['keys W/A/S/D move person · 1/2/3 = STOP/FOLLOW/IDLE',
                  'linear 0.6 m/s, angular 0.5 rad/s (+/- to change)'],
          desc='Keyboard: drives the person and acts as the remote'),
@@ -49,8 +48,7 @@ NODES = [
                ('/cmd_vel_raw', 'geometry_msgs/Twist', '0 in IDLE/STOP @2Hz')],
          subs=[('/uwb/distances', 'smart_cart_interfaces/UwbRanges'),
                ('/odom', 'nav_msgs/Odometry')],
-         srvs=[('/nav/set_<mode>', 'std_srvs/Trigger', 'idle/follow/stop/manual')],
-         modes=['idle', 'follow', 'stop', 'manual'],
+         srvs=[('/nav/set_mode', 'smart_cart_interfaces/SetMode', '4 modes')],
          params=['FOLLOW refused while the UWB tag is not heard',
                  'mode = idle, target_timeout = 5.0 s',
                  '/nav/current_mode = heartbeat for the followers'],
@@ -59,8 +57,7 @@ NODES = [
          pkg='smart_cart_behaviour', kind='test', x=910, y=66,
          pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', '@10Hz in MANUAL, through safety')],
          subs=[('/nav/current_mode', 'std_msgs/String')],
-         clis=[('/nav/set_<mode>', 'std_srvs/Trigger', 'manual at start, idle on exit')],
-         modes=['manual', 'idle'],
+         clis=[('/nav/set_mode', 'smart_cart_interfaces/SetMode', 'MANUAL, IDLE on exit')],
          params=['not started by launch: ros2 run'],
          desc='Drive the cart by keyboard in MANUAL mode'),
     dict(id='uwb', file='uwb_simulator_node.py', name='/uwb_simulator_node',
@@ -163,8 +160,8 @@ MODE_TABLE = [
 
 RULES = ('Rules: /cmd_vel_raw comes from the follow node in FOLLOW, cart_teleop_node in MANUAL and '
          'navigation_node (0) in IDLE/STOP · /cmd_vel only from obstacle_stop_node · obstacle_stop only '
-         'scales speed, the follow node steers · modes change only through the /nav/set_<mode> '
-         'services (std_srvs/Trigger) · no actions')
+         'scales speed, the follow node steers · modes change only through the /nav/set_mode '
+         'service (smart_cart_interfaces/SetMode: mode → success, message, current_mode) · no actions')
 QOS = ('QoS/TF: every topic default reliable, depth 10 · odom→base_link from DiffDrive via /tf · '
        'base_link→links from robot_state_publisher · /clock bridged for use_sim_time nodes · '
        'ground truth = OdometryPublisher (world frame), not wheel odom · drive:=ros2_control: '
@@ -471,11 +468,9 @@ def rosdiag(path):
         for key, role in (('srvs', 'serviceServer'), ('clis', 'serviceClient')):
             for t, ty, note in n.get(key, []):
                 a, b = ty.split('/')
-                for m in n['modes']:
-                    ep += 1
-                    endpoints.append(dict(id=f'ep_{ep}', nodeId=nid, role=role,
-                                          name=t.replace('<mode>', m), nameScope='absolute',
-                                          interface=f'{a}/srv/{b}', note=note))
+                ep += 1
+                endpoints.append(dict(id=f'ep_{ep}', nodeId=nid, role=role, name=t,
+                                      nameScope='absolute', interface=f'{a}/srv/{b}', note=note))
     doc = dict(
         formatVersion=1,
         document=dict(id='doc_smart_cart', name='Smart Cart follow-me (as implemented)',

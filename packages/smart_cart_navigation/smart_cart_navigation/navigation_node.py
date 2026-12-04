@@ -14,17 +14,20 @@ Modes
   STOP    Remote button 1. Cart locked until button 2 pressed.
   MANUAL  cart_teleop_node drives the cart (via /cmd_vel_raw → safety).
 
-Remote buttons (teleop_person_node) call the mode services
------------------------------------------------------------
-  1 → /nav/set_stop
-  2 → /nav/set_follow
-  3 → /nav/set_idle
-  cart_teleop_node → /nav/set_manual at start, /nav/set_idle on exit
+Remote buttons (teleop_person_node) call the mode service
+----------------------------------------------------------
+  1 → /nav/set_mode STOP
+  2 → /nav/set_mode FOLLOW
+  3 → /nav/set_mode IDLE
+  cart_teleop_node → MANUAL at start, IDLE on exit
 
-Services (std_srvs/Trigger: success + message)
-----------------------------------------------
-  /nav/set_idle, /nav/set_follow, /nav/set_stop, /nav/set_manual
-  FOLLOW is refused while the UWB tag is not heard (nothing to follow).
+Service /nav/set_mode (smart_cart_interfaces/SetMode)
+-----------------------------------------------------
+  request: mode (IDLE | FOLLOW | STOP | MANUAL, any case)
+  reply:   success, message, current_mode
+  An unknown mode is refused, and FOLLOW is refused while the UWB tag is
+  not heard (nothing to follow).
+    ros2 service call /nav/set_mode smart_cart_interfaces/srv/SetMode "{mode: FOLLOW}"
   A service tells the caller at once whether the mode changed; with the
   old /nav/mode_cmd topic a press sent before discovery was lost silently.
 
@@ -52,8 +55,8 @@ import rclpy
 import rclpy.clock
 from rclpy.node import Node
 from smart_cart_interfaces.msg import NavStatus, UwbRanges
+from smart_cart_interfaces.srv import SetMode
 from std_msgs.msg import String
-from std_srvs.srv import Trigger
 
 
 MODE_IDLE   = 'IDLE'
@@ -96,11 +99,8 @@ class NavigationNode(Node):
         self._status_pub = self.create_publisher(NavStatus, '/nav/status',    10)
         self._cmd_pub    = self.create_publisher(Twist,  '/cmd_vel_raw',      10)
 
-        # ── Services: one per mode ───────────────────────────────────────
-        for mode in (MODE_IDLE, MODE_FOLLOW, MODE_STOP, MODE_MANUAL):
-            self.create_service(
-                Trigger, f'/nav/set_{mode.lower()}',
-                lambda req, res, m=mode: self._set_mode_srv(m, res))
+        # ── Service: one for every mode ──────────────────────────────────
+        self.create_service(SetMode, '/nav/set_mode', self._set_mode_srv)
 
         # Immediately publish zero so cart cannot drift on startup
         self._cmd_pub.publish(Twist())
@@ -145,19 +145,25 @@ class NavigationNode(Node):
     # ════════════════════════════════════════════════════════════════════
     # MODE SERVICES  -  remote buttons and cart_teleop_node
     # ════════════════════════════════════════════════════════════════════
-    def _set_mode_srv(self, requested, response):
+    def _set_mode_srv(self, request, response):
+        requested = request.mode.strip().upper()
         now_sec = self.get_clock().now().nanoseconds / 1e9
-        if (requested == MODE_FOLLOW and
+        response.success = False
+        if requested not in VALID_MODES:
+            response.message = (f'mode={self._mode}: unknown mode {request.mode!r} '
+                                f'(IDLE, FOLLOW, STOP, MANUAL)')
+            self.get_logger().warn(f'[REMOTE] unknown mode {request.mode!r}')
+        elif (requested == MODE_FOLLOW and
                 now_sec - self._last_target_sec >= UWB_VISIBLE_SEC):
-            response.success = False
             response.message = f'mode={self._mode}: UWB tag not heard, cannot FOLLOW'
             self.get_logger().warn('[REMOTE] FOLLOW refused - UWB tag not heard')
-            return response
-        old = self._mode
-        self._set_mode(requested)
-        self.get_logger().info(f'[REMOTE] {old} → {self._mode}')
-        response.success = True
-        response.message = f'mode={self._mode}'
+        else:
+            old = self._mode
+            self._set_mode(requested)
+            self.get_logger().info(f'[REMOTE] {old} → {self._mode}')
+            response.success = True
+            response.message = f'mode={self._mode}'
+        response.current_mode = self._mode
         return response
 
     # ════════════════════════════════════════════════════════════════════

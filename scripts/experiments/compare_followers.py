@@ -53,7 +53,7 @@ from rclpy.node import Node
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Float32, String
-from std_srvs.srv import Trigger
+from smart_cart_interfaces.srv import SetMode
 from smart_cart_navigation.world_boxes import load_boxes as _load_world_boxes
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -156,8 +156,7 @@ class Runner(Node):
                 lambda m, n=name: self.peds.__setitem__(n, self._pose(m)), 10)
         self.crosser_pub = self.create_publisher(Twist, f'/{CROSSER}/cmd_vel', 10)
         self.yield_ignore = set()   # pedestrians the user just walks past
-        self.mode_srv = {m: self.create_client(Trigger, f'/nav/set_{m.lower()}')
-                         for m in ('IDLE', 'FOLLOW', 'STOP', 'MANUAL')}
+        self.mode_srv = self.create_client(SetMode, '/nav/set_mode')
         self.dropout_pub = self.create_publisher(Float32, '/uwb/sim_dropout', 10)
         self.person_pub = self.create_publisher(Twist, '/person/cmd_vel', 10)
         self.create_subscription(Odometry, '/smart_cart/ground_truth', self._cart_cb, 10)
@@ -166,11 +165,11 @@ class Runner(Node):
                                  lambda m: setattr(self, 'mode', m.data), 10)
 
     def request_mode(self, mode, timeout=5.0):
-        """Call /nav/set_<mode>; True if navigation_node switched to it."""
-        client = self.mode_srv[mode]
+        """Call /nav/set_mode; True if navigation_node switched to it."""
+        client = self.mode_srv
         if not client.wait_for_service(timeout_sec=timeout):
             return False
-        future = client.call_async(Trigger.Request())
+        future = client.call_async(SetMode.Request(mode=mode))
         rclpy.spin_until_future_complete(self, future, timeout_sec=timeout)
         return future.done() and future.result().success
 

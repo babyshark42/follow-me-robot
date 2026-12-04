@@ -393,20 +393,26 @@ def test_slow_zone_does_not_spin_on_the_spot():
             node.destroy_node()
 
 
-def test_mode_services_refuse_follow_without_uwb():
-    from std_srvs.srv import Trigger
+def test_mode_service_refuses_follow_without_uwb():
+    from smart_cart_interfaces.srv import SetMode
     from smart_cart_navigation.navigation_node import NavigationNode
+
+    def call(mode):
+        return node._set_mode_srv(SetMode.Request(mode=mode), SetMode.Response())
+
     node = NavigationNode()
     try:
         now = node.get_clock().now().nanoseconds / 1e9
         node._last_target_sec = now - 5.0             # tag not heard for 5 s
-        res = node._set_mode_srv('FOLLOW', Trigger.Response())
-        assert not res.success and node._mode == 'IDLE'
+        res = call('FOLLOW')
+        assert not res.success and node._mode == 'IDLE' and res.current_mode == 'IDLE'
         node._last_target_sec = now                   # tag heard just now
-        res = node._set_mode_srv('FOLLOW', Trigger.Response())
-        assert res.success and node._mode == 'FOLLOW'
-        res = node._set_mode_srv('STOP', Trigger.Response())
+        res = call('follow')                          # case does not matter
+        assert res.success and node._mode == 'FOLLOW' and res.current_mode == 'FOLLOW'
+        res = call('STOP')
         assert res.success and res.message == 'mode=STOP'
+        res = call('PARK')                            # unknown mode: refused, mode kept
+        assert not res.success and res.current_mode == 'STOP' and node._mode == 'STOP'
     finally:
         node.destroy_node()
 
