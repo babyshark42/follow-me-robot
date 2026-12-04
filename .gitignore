@@ -17,3 +17,6 @@ venv/
 
 # macOS
 .DS_Store
+
+# Graphify knowledge graph (rebuild with: graphify update .)
+graphify-out/

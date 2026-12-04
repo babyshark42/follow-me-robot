@@ -1,8 +1,8 @@
-# Tuning of the follow-me controllers (follow_me_breadcrumb_node and
-# follow_me_mpc_node). Defaults are in TUNING in follow_me_breadcrumb_node.py;
+# Tuning of the follow-me controllers (follow_me_breadcrumb_node,
+# follow_me_lqr_node and follow_me_mpc_node). Defaults are in TUNING in follow_me_breadcrumb_node.py;
 # every value here can also be changed at run time, e.g.
 #   ros2 param set /follow_me_breadcrumb_node caution_speed 0.25
-# The node name is matched with a wildcard so both followers read this file.
+# The node name is matched with a wildcard so every follower reads this file.
 /**:
   ros__parameters:
     # Following

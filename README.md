@@ -237,7 +237,7 @@ ros2 run smart_cart_behaviour teleop_person_node
 | โหมด | รถทำอะไร |
 |---|---|
 | `IDLE` | หยุดนิ่ง `navigation_node` ส่งความเร็ว 0 ทุก 0.5 s |
-| `FOLLOW` | `follow_me_breadcrumb_node` ขับรถตามผู้ใช้ ถ้าไม่ได้รับสัญญาณ UWB นานกว่า 1 s รถจะหยุด และถ้านานกว่า 5 s จะกลับไปโหมด IDLE เอง ถ้า `navigation_node` หยุดทำงาน (ไม่มี `/nav/current_mode` นานกว่า 1.5 s) follower ก็หยุดรถเองเช่นกัน ปุ่ม STOP จึงไม่มีทางหายเงียบ |
+| `FOLLOW` | follow node (ค่าเริ่มต้น `follow_me_breadcrumb_node` หรือตัวที่เลือกด้วย `follower:=`) ขับรถตามผู้ใช้ ถ้าไม่ได้รับสัญญาณ UWB นานกว่า 1 s รถจะหยุด และถ้านานกว่า 5 s จะกลับไปโหมด IDLE เอง ถ้า `navigation_node` หยุดทำงาน (ไม่มี `/nav/current_mode` นานกว่า 1.5 s) follower ก็หยุดรถเองเช่นกัน ปุ่ม STOP จึงไม่มีทางหายเงียบ |
 | `STOP` | หยุดนิ่งจนกว่าจะกดปุ่ม 2 อีกครั้ง |
 | `MANUAL` | ขับรถเองด้วย `cart_teleop_node` (ดูด้านล่าง) |
 
@@ -909,7 +909,7 @@ LQR ตามทันทุกรอบที่รันและไม่แ�
 
 <p align="center"><a href="Presentation/Smart_Cart_Architecture_A4.pdf"><img src="docs/media/architecture.png" width="900" alt="ROS 2 System Architecture"></a></p>
 
-*รูป: node ทั้งหมดของระบบ กล่องเส้นทึบคือ node ที่เขียนเอง กล่องเส้นประคือ node สำเร็จรูปหรือใช้ทดสอบ กล่องพื้นเทาคือ node ที่มีเฉพาะใน sim แถบล่างคือ Gazebo กับ `ros_gz_bridge` เส้นเขียวคือ topic วิ่งจากผู้ส่ง (จุด) ไปผู้รับ (หัวลูกศร) กล่องเหลืองบอกว่าแต่ละโหมดใครเป็นคนส่งคำสั่งให้รถ*
+*รูป: node ทั้งหมดของระบบ กล่องเส้นทึบคือ node ที่เขียนเอง กล่องเส้นประคือ node สำเร็จรูปหรือใช้ทดสอบ กล่องพื้นเทาคือ node ที่มีเฉพาะใน sim แถบล่างคือ Gazebo กับ `ros_gz_bridge` เส้นเขียวคือ topic วิ่งจากผู้ส่ง (จุด) ไปผู้รับ (หัวลูกศร) เส้นประสีน้ำเงินคือ service จาก client ไป server กล่อง follow node คือ follower ตัวที่ launch เลือก (`breadcrumb`, `lqr` หรือ `mpc` มี topic ชุดเดียวกัน) กล่องเหลืองบอกว่าแต่ละโหมดใครเป็นคนส่งคำสั่งให้รถ*
 
 ผังนี้สร้างจากรายการ publisher/subscriber ในโค้ด ([PDF ขนาด A4](Presentation/Smart_Cart_Architecture_A4.pdf), เปิดแก้ใน [ROS2 Diagrammer](https://pboon09.github.io/ros2_diagrammer/) ได้ด้วยไฟล์ [`architecture.rosdiag.json`](docs/architecture/architecture.rosdiag.json)) เส้นเขียวคือ topic เส้นประน้ำเงินคือ service
 
@@ -926,7 +926,7 @@ LQR ตามทันทุกรอบที่รันและไม่แ�
 | `smart_cart_description` | ament_cmake | URDF/Xacro ของรถ: diff drive (gz หรือ ros2_control), LiDAR, ultrasonic 2 ตัว และ plugin ground truth |
 | `smart_cart_gazebo` | ament_cmake | World ซูเปอร์มาร์เก็ต, model ของผู้ใช้และคนเดินสุ่ม, config ของ bridge, ros2_control และ RViz |
 | `smart_cart_navigation` | ament_python | `navigation_node`, `uwb_simulator_node`, Kalman filter และตำแหน่ง anchor ที่ใช้ร่วมกัน (`person_filter.py`), กล่องชั้นวางจาก world (`world_boxes.py`) |
-| `smart_cart_behaviour` | ament_python | `follow_me_breadcrumb_node`, `follow_me_mpc_node` (+ `mpc_tracker.py`), `follow_me_node`, `obstacle_stop_node`, node teleop, คนเดินสุ่ม, launch file หลัก, `config/follower.yaml` และ unit test |
+| `smart_cart_behaviour` | ament_python | `follow_me_breadcrumb_node`, `follow_me_lqr_node` (+ `lqr_steering.py`), `follow_me_mpc_node` (+ `mpc_tracker.py`), `follow_me_node`, `obstacle_stop_node`, node teleop, คนเดินสุ่ม, launch file หลัก, `config/follower.yaml` และ unit test |
 
 ### Nodes
 
@@ -958,8 +958,10 @@ LQR ตามทันทุกรอบที่รันและไม่แ�
 | `/nav/status` | `smart_cart_interfaces/msg/NavStatus` | navigation_node → ผู้ใช้ |
 | `/uwb/distances` | `smart_cart_interfaces/msg/UwbRanges` | uwb_simulator_node → follow node, navigation_node |
 | `/uwb/markers` | `visualization_msgs/msg/MarkerArray` | uwb_simulator_node → RViz |
+| `/uwb/distance`, `/uwb/angle` | `std_msgs/msg/Float32` | uwb_simulator_node → ไว้ debug ไม่มีผู้รับ |
+| `/uwb/sim_dropout` | `std_msgs/msg/Float32` | ผู้ทดสอบ (`ros2 topic pub`, `compare_followers.py --dropout`) → uwb_simulator_node: ปิด tag ตามจำนวนวินาที |
 | `/cmd_vel_raw` | `geometry_msgs/msg/Twist` | follow node, cart_teleop_node, navigation_node → obstacle_stop_node |
-| `/follow/breadcrumbs` | `visualization_msgs/msg/Marker` | follow_me_breadcrumb_node → RViz |
+| `/follow/breadcrumbs` | `visualization_msgs/msg/Marker` | follow node แบบ breadcrumb/lqr/mpc → RViz |
 | `/cmd_vel` | `geometry_msgs/msg/Twist` | obstacle_stop_node → Gazebo (DiffDrive ของรถ) |
 | `/diff_drive_controller/cmd_vel` | `geometry_msgs/msg/TwistStamped` | obstacle_stop_node → diff_drive_controller (แทน `/cmd_vel` เมื่อ `drive:=ros2_control`) |
 | `/scan` | `sensor_msgs/msg/LaserScan` | Gazebo → follow node, obstacle_stop_node |
@@ -968,6 +970,7 @@ LQR ตามทันทุกรอบที่รันและไม่แ�
 | `/odom` | `nav_msgs/msg/Odometry` | Gazebo หรือ diff_drive_controller → navigation_node, uwb_simulator_node |
 | `/smart_cart/ground_truth`, `/person/ground_truth` | `nav_msgs/msg/Odometry` | Gazebo → uwb_simulator_node, random_person_node |
 | `/person/cmd_vel` | `geometry_msgs/msg/Twist` | teleop_person_node → Gazebo |
+| `/remote/button`, `/remote/button_int` | `std_msgs/msg/String`, `Int32` | teleop_person_node → ไม่มีผู้รับ (โหมดเปลี่ยนผ่าน service) |
 | `/person/odom` | `nav_msgs/msg/Odometry` | Gazebo → teleop_person_node, uwb_simulator_node |
 | `/random_person{,_2,_3}/cmd_vel`, `/…/ground_truth` | `Twist`, `Odometry` | random_person_node ↔ Gazebo |
 | `/clock` | `rosgraph_msgs/msg/Clock` | Gazebo → node ที่ใช้ `use_sim_time` |
@@ -982,7 +985,7 @@ LQR ตามทันทุกรอบที่รันและไม่แ�
 
 | Node | Parameter หลัก | ที่มา |
 |---|---|---|
-| follow node (breadcrumb/mpc) | ระยะตาม, ความเร็วสูงสุด, gain, ระยะชะลอ/หยุด, `person_filter`, weight ของ MPC | [`config/follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml) |
+| follow node (breadcrumb/lqr/mpc) | ระยะตาม, ความเร็วสูงสุด, gain, ระยะชะลอ/หยุด, `person_filter`, weight ของ LQR และ MPC | [`config/follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml) |
 | `navigation_node` | `mode`, `target_timeout` | launch |
 | `obstacle_stop_node` | `stamped_output`, `lidar_x`, `rear_sensors` | launch (ตาม `drive` และ `sensor_layout`) |
 | `uwb_simulator_node` | `nlos_bias_m`, `nlos_noise_m`, `world_file` | launch (`nlos:=`) |

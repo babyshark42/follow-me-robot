@@ -38,6 +38,7 @@ NODES = [
                ('/remote/button_int', 'std_msgs/Int32', 'no subscriber')],
          subs=[('/person/odom', 'nav_msgs/Odometry')],
          clis=[('/nav/set_<mode>', 'std_srvs/Trigger', 'key 1/2/3 = stop/follow/idle')],
+         modes=['stop', 'follow', 'idle'],
          params=['keys W/A/S/D move person · 1/2/3 = STOP/FOLLOW/IDLE',
                  'linear 0.6 m/s, angular 0.5 rad/s (+/- to change)'],
          desc='Keyboard: drives the person and acts as the remote'),
@@ -49,6 +50,7 @@ NODES = [
          subs=[('/uwb/distances', 'smart_cart_interfaces/UwbRanges'),
                ('/odom', 'nav_msgs/Odometry')],
          srvs=[('/nav/set_<mode>', 'std_srvs/Trigger', 'idle/follow/stop/manual')],
+         modes=['idle', 'follow', 'stop', 'manual'],
          params=['FOLLOW refused while the UWB tag is not heard',
                  'mode = idle, target_timeout = 5.0 s',
                  '/nav/current_mode = heartbeat for the followers'],
@@ -58,6 +60,7 @@ NODES = [
          pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', '@10Hz in MANUAL, through safety')],
          subs=[('/nav/current_mode', 'std_msgs/String')],
          clis=[('/nav/set_<mode>', 'std_srvs/Trigger', 'manual at start, idle on exit')],
+         modes=['manual', 'idle'],
          params=['not started by launch: ros2 run'],
          desc='Drive the cart by keyboard in MANUAL mode'),
     dict(id='uwb', file='uwb_simulator_node.py', name='/uwb_simulator_node',
@@ -69,12 +72,15 @@ NODES = [
          subs=[('/smart_cart/ground_truth', 'nav_msgs/Odometry'),
                ('/person/ground_truth', 'nav_msgs/Odometry'),
                ('/odom', 'nav_msgs/Odometry'),
-               ('/person/odom', 'nav_msgs/Odometry')],
+               ('/person/odom', 'nav_msgs/Odometry'),
+               ('/uwb/sim_dropout', 'std_msgs/Float32')],
          params=['noise 0.08 m + bias 0.02 m, max range 10 m',
-                 'nlos_bias_m: extra range behind shelves (0 = off)'],
+                 'nlos_bias_m (launch nlos:=): extra range behind shelves',
+                 '/uwb/sim_dropout: test input, ros2 topic pub (s of silence)'],
          desc='Simulated ranges from 4 cart anchors to the person tag'),
-    dict(id='follow', file='follow_me_breadcrumb_node.py / follow_me_mpc_node.py',
-         name='/follow_me_breadcrumb_node', pkg='smart_cart_behaviour', kind='own',
+    dict(id='follow', file='follow_me_{breadcrumb,lqr,mpc}_node.py',
+         name='/follow_me_<follower>_node  (one of them, launch follower:=)',
+         rosname='/follow_me_breadcrumb_node', pkg='smart_cart_behaviour', kind='own',
          x=620, y=250,
          pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', '@20Hz in FOLLOW'),
                ('/follow/breadcrumbs', 'visualization_msgs/Marker', 'RViz')],
@@ -84,18 +90,24 @@ NODES = [
                ('/tf', 'tf2_msgs/TFMessage')],
          params=['config/follower.yaml: hold 1.2/1.6 m, caution 0.3 m/s, ...',
                  'TF odom->base_link, base_link->lidar_link',
-                 'follower:=mpc (QP/OSQP) or :=direct instead'],
-         desc='Trilateration + Kalman (odom) + trail tracking (P or MPC) + LiDAR avoidance'),
+                 'breadcrumb = P (default) · lqr = LQR steering · mpc = QP/OSQP',
+                 'person_filter:=rw|cv (Kalman model of the user)',
+                 'direct = follow_me_node.py: same pubs/subs minus',
+                 '  /follow/breadcrumbs and /tf (drives straight at the user)'],
+         desc='Trilateration + Kalman (odom) + trail tracking (P, LQR or MPC) + LiDAR avoidance'),
     dict(id='safety', file='obstacle_stop_node.py', name='/obstacle_stop_node',
          pkg='smart_cart_behaviour', kind='own', x=910, y=250,
-         pubs=[('/cmd_vel', 'geometry_msgs/Twist', '@20Hz (Stamped: ros2_control)')],
+         pubs=[('/cmd_vel', 'geometry_msgs/Twist', '@20Hz (drive:=gz)'),
+               ('/diff_drive_controller/cmd_vel', 'geometry_msgs/TwistStamped', 'ros2_ctrl')],
          subs=[('/cmd_vel_raw', 'geometry_msgs/Twist'),
                ('/scan', 'sensor_msgs/LaserScan'),
                ('/ultrasonic/left', 'sensor_msgs/LaserScan'),
                ('/ultrasonic/right', 'sensor_msgs/LaserScan'),
-               ('/ultrasonic/rear_{left,right}', 'sensor_msgs/LaserScan')],
+               ('/ultrasonic/rear_left', 'sensor_msgs/LaserScan'),
+               ('/ultrasonic/rear_right', 'sensor_msgs/LaserScan')],
          params=['zones 0.40/0.80/1.50 m -> 0/50/80 %',
-                 'rear ultrasonic (bumper layout) gates backing up',
+                 'rear_sensors (bumper layout): no backing up < 0.30 m',
+                 'stamped_output, lidar_x 0.25 (basket) / 0.40 (bumper)',
                  'LiDAR stale > 0.5 s -> hold still, no turning'],
          desc='Last gate before the wheels: scales speed by closest obstacle'),
     dict(id='random', file='random_person_node.py ×3', name='/random_person{,_2,_3}_node',
@@ -109,6 +121,7 @@ NODES = [
          desc='Random walking shoppers that avoid shelves, cart and person'),
     dict(id='rsp', file='robot_state_publisher', name='(ready-made)',
          pkg='robot_state_publisher', kind='ready', x=330, y=455,
+         rosname='/robot_state_publisher',
          pubs=[('/tf_static', 'tf2_msgs/TFMessage', ''),
                ('/robot_description', 'std_msgs/String', '')],
          subs=[('/joint_states', 'sensor_msgs/JointState')],
@@ -131,6 +144,8 @@ GZ_PORTS = [
     ('pub', '/scan @10Hz', 'sensor_msgs/LaserScan'),
     ('pub', '/ultrasonic/left', 'sensor_msgs/LaserScan'),
     ('pub', '/ultrasonic/right', 'sensor_msgs/LaserScan'),
+    ('pub', '/ultrasonic/rear_left', 'sensor_msgs/LaserScan'),
+    ('pub', '/ultrasonic/rear_right', 'sensor_msgs/LaserScan'),
     ('sub', '/cmd_vel', 'geometry_msgs/Twist'),
 ]
 
@@ -152,7 +167,8 @@ RULES = ('Rules: /cmd_vel_raw comes from the follow node in FOLLOW, cart_teleop_
          'services (std_srvs/Trigger) · no actions')
 QOS = ('QoS/TF: every topic default reliable, depth 10 · odom→base_link from DiffDrive via /tf · '
        'base_link→links from robot_state_publisher · /clock bridged for use_sim_time nodes · '
-       'ground truth = OdometryPublisher (world frame), not wheel odom')
+       'ground truth = OdometryPublisher (world frame), not wheel odom · drive:=ros2_control: '
+       'joint_state_broadcaster + diff_drive_controller publish /odom, /tf, /joint_states instead')
 
 # ── Drawing constants (units = pt on an A4 landscape page, y grows down) ──
 PAGE_W, PAGE_H = 842 * 1.4142, 842          # 1190.8 x 842
@@ -321,7 +337,7 @@ def draw(path_pdf, path_png):
             weight='bold', family=MONO)
     ax.text(50, BAR_Y + 67, '/ros_gz_bridge · ready-made, config ros_gz_bridge.yaml',
             fontsize=5.5, family=MONO, color=MUTED)
-    ax.text(470, BAR_Y + 56, 'models: smart_cart (DiffDrive, gpu_lidar, 2× ultrasonic, '
+    ax.text(470, BAR_Y + 56, 'models: smart_cart (DiffDrive, gpu_lidar, 2× ultrasonic front|rear, '
             'OdometryPublisher) · person (DiffDrive, OdometryPublisher) · random_person ×3',
             fontsize=5.5, family=MONO, color=MUTED)
     ax.text(470, BAR_Y + 67, 'world: supermarket.sdf · odom→base_link TF from DiffDrive via /tf',
@@ -436,7 +452,7 @@ def rosdiag(path):
         nid = f'node_{i + 1}'
         nodes.append(dict(
             id=nid, packageId=pkg_id[n['pkg']], executable=n['file'].split(' ')[0],
-            nodeName=n['name'].strip('/'), namespaceOverride=None,
+            nodeName=n.get('rosname', n['name']).strip('/'), namespaceOverride=None,
             description=n.get('desc', ''), language='python',
             parameters=[dict(id=f'param_{i + 1}_{k}', name=f'p{k}', type='string',
                              defaultValue='', description=s)
@@ -452,12 +468,20 @@ def rosdiag(path):
             ep += 1
             endpoints.append(dict(id=f'ep_{ep}', nodeId=nid, role='subscriber', name=t,
                                   nameScope='absolute', interface=iface(ty), note=''))
+        for key, role in (('srvs', 'serviceServer'), ('clis', 'serviceClient')):
+            for t, ty, note in n.get(key, []):
+                a, b = ty.split('/')
+                for m in n['modes']:
+                    ep += 1
+                    endpoints.append(dict(id=f'ep_{ep}', nodeId=nid, role=role,
+                                          name=t.replace('<mode>', m), nameScope='absolute',
+                                          interface=f'{a}/srv/{b}', note=note))
     doc = dict(
         formatVersion=1,
         document=dict(id='doc_smart_cart', name='Smart Cart follow-me (as implemented)',
                       description='Generated by docs/architecture/make_architecture.py',
                       rosDistro='jazzy', createdAt='2026-11-07T00:00:00.000Z',
-                      updatedAt='2026-11-07T00:00:00.000Z', appVersion='0.1.0'),
+                      updatedAt='2026-12-04T00:00:00.000Z', appVersion='0.1.0'),
         settings=dict(theme='system', topicNameDisplay='resolved',
                       showInterfacePackagePrefix=True, autoConnectRequiresTypeMatch=False,
                       defaultEdgeShape='step', snapToGrid=True, gridSize=16,
