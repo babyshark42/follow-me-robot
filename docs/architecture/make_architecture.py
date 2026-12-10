@@ -37,8 +37,8 @@ NODES = [
                ('/remote/button', 'std_msgs/String', 'no subscriber'),
                ('/remote/button_int', 'std_msgs/Int32', 'no subscriber')],
          subs=[('/person/odom', 'nav_msgs/Odometry')],
-         clis=[('/nav/set_mode', 'smart_cart_interfaces/SetMode', 'keys 1/2/3')],
-         params=['keys W/A/S/D move person · 1/2/3 = STOP/FOLLOW/IDLE',
+         clis=[('/nav/set_mode', 'smart_cart_interfaces/SetMode', 'keys 1/2/3/4')],
+         params=['W/A/S/D move person · 1/2/3/4 = STOP/FOLLOW/IDLE/SUMMON',
                  'linear 0.6 m/s, angular 0.5 rad/s (+/- to change)'],
          desc='Keyboard: drives the person and acts as the remote'),
     dict(id='nav', file='navigation_node.py', name='/navigation_node',
@@ -48,11 +48,23 @@ NODES = [
                ('/cmd_vel_raw', 'geometry_msgs/Twist', '0 in IDLE/STOP @2Hz')],
          subs=[('/uwb/distances', 'smart_cart_interfaces/UwbRanges'),
                ('/odom', 'nav_msgs/Odometry')],
-         srvs=[('/nav/set_mode', 'smart_cart_interfaces/SetMode', '4 modes')],
-         params=['FOLLOW refused while the UWB tag is not heard',
+         srvs=[('/nav/set_mode', 'smart_cart_interfaces/SetMode', '5 modes')],
+         params=['FOLLOW/SUMMON refused while the UWB tag is not heard',
                  'mode = idle, target_timeout = 5.0 s',
                  '/nav/current_mode = heartbeat for the followers'],
-         desc='Mode state machine IDLE/FOLLOW/STOP/MANUAL, UWB watchdog'),
+         desc='Mode state machine IDLE/FOLLOW/STOP/MANUAL/SUMMON, UWB watchdog'),
+    dict(id='summon', file='summon_node.py', name='/summon_node',
+         pkg='smart_cart_behaviour', kind='own', x=620, y=455,
+         pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', '@20Hz in SUMMON'),
+               ('/summon/state', 'std_msgs/String', 'on change')],
+         subs=[('/nav/current_mode', 'std_msgs/String'),
+               ('/uwb/distances', 'smart_cart_interfaces/UwbRanges'),
+               ('/scan', 'sensor_msgs/LaserScan'),
+               ('/tf', 'tf2_msgs/TFMessage')],
+         clis=[('/nav/set_mode', 'smart_cart_interfaces/SetMode', 'IDLE when done/failed')],
+         params=['GO / WAIT / WALL_LEFT|RIGHT / DONE / FAILED, stop at 1.0 m',
+                 'Bug2 + TangentBug side choice, wall gap 0.40 m'],
+         desc='Come to the user: drive at the UWB position, go round shelves (Bug)'),
     dict(id='cart_teleop', file='cart_teleop_node.py', name='/cart_teleop_node',
          pkg='smart_cart_behaviour', kind='test', x=910, y=66,
          pubs=[('/cmd_vel_raw', 'geometry_msgs/Twist', '@10Hz in MANUAL, through safety')],
@@ -107,6 +119,18 @@ NODES = [
                  'stamped_output, lidar_x 0.25 (basket) / 0.40 (bumper)',
                  'LiDAR stale > 0.5 s -> hold still, no turning'],
          desc='Last gate before the wheels: scales speed by closest obstacle'),
+    dict(id='ekf', file='sensor_covariance_node.py → ekf_filter_node',
+         name='/sensor_covariance_node + robot_localization  (localization:=ekf)',
+         rosname='/ekf_filter_node', pkg='smart_cart_navigation', kind='own', x=910, y=455,
+         pubs=[('/odometry/filtered', 'nav_msgs/Odometry', '@30Hz'),
+               ('/tf', 'tf2_msgs/TFMessage', 'odom->base_link')],
+         subs=[('/odom', 'nav_msgs/Odometry'),
+               ('/imu', 'sensor_msgs/Imu')],
+         params=['covariance node: /odom -> /odom/wheel (+ vy = -0.25 wz),',
+                 '  /imu -> /imu/data (gyro sigma 0.01 rad/s)',
+                 'ekf.yaml: 2D, fuses wheel vx, vy, wz + gyro wz',
+                 'only then: DiffDrive TF -> /wheel_tf (not bridged)'],
+         desc='IMU + wheel odometry EKF; the only odom->base_link publisher in ekf mode'),
     dict(id='random', file='random_person_node.py ×3', name='/random_person{,_2,_3}_node',
          pkg='smart_cart_behaviour', kind='sim', x=40, y=455,
          pubs=[('/<ns>/cmd_vel', 'geometry_msgs/Twist', '@10Hz')],
@@ -135,6 +159,7 @@ GZ_PORTS = [
     ('pub', '/odom', 'nav_msgs/Odometry'),
     ('pub', '/smart_cart/ground_truth', 'nav_msgs/Odometry'),
     ('pub', '/person/ground_truth', 'nav_msgs/Odometry'),
+    ('pub', '/imu @100Hz', 'sensor_msgs/Imu'),
     ('pub', '/joint_states', 'sensor_msgs/JointState'),
     ('pub', '/tf', 'tf2_msgs/TFMessage'),
     ('pub', '/clock → all nodes', 'rosgraph_msgs/Clock'),
@@ -152,17 +177,17 @@ MODE_TABLE = [
     ('FOLLOW (2)', 'follow node'),
     ('STOP (1)', 'navigation_node: 0'),
     ('MANUAL', 'cart_teleop_node'),
-    ('', ''),
+    ('SUMMON (4)', 'summon_node'),
     ('no UWB > 1 s', 'follow node stops'),
-    ('no UWB > 5 s', 'FOLLOW -> IDLE'),
-    ('no mode > 1.5 s', 'follow node stops'),
+    ('no UWB > 5 s', 'FOLLOW/SUMMON -> IDLE'),
+    ('no mode > 1.5 s', 'follow/summon stop'),
 ]
 
-RULES = ('Rules: /cmd_vel_raw comes from the follow node in FOLLOW, cart_teleop_node in MANUAL and '
+RULES = ('Rules: /cmd_vel_raw comes from the follow node in FOLLOW, summon_node in SUMMON, cart_teleop_node in MANUAL and '
          'navigation_node (0) in IDLE/STOP · /cmd_vel only from obstacle_stop_node · obstacle_stop only '
          'scales speed, the follow node steers · modes change only through the /nav/set_mode '
          'service (smart_cart_interfaces/SetMode: mode → success, message, current_mode) · no actions')
-QOS = ('QoS/TF: every topic default reliable, depth 10 · odom→base_link from DiffDrive via /tf · '
+QOS = ('QoS/TF: every topic default reliable, depth 10 · odom→base_link from DiffDrive via /tf (ekf_filter_node with localization:=ekf) · '
        'base_link→links from robot_state_publisher · /clock bridged for use_sim_time nodes · '
        'ground truth = OdometryPublisher (world frame), not wheel odom · drive:=ros2_control: '
        'joint_state_broadcaster + diff_drive_controller publish /odom, /tf, /joint_states instead')
@@ -308,7 +333,7 @@ def draw(path_pdf, path_png):
                         lw=0.4, zorder=3)
 
     # Mode table (yellow note)
-    mx, my = 620, 470
+    mx, my = 330, 300
     ax.add_patch(FancyBboxPatch((mx, my), 228, 18 + 12 * len(MODE_TABLE), boxstyle='round,pad=0,rounding_size=3',
                                 fc='#FFF9DB', ec='#D9B84A', lw=0.8, zorder=2))
     for i, (a, b) in enumerate(MODE_TABLE):
@@ -337,7 +362,7 @@ def draw(path_pdf, path_png):
     ax.text(470, BAR_Y + 56, 'models: smart_cart (DiffDrive, gpu_lidar, 2× ultrasonic front|rear, '
             'OdometryPublisher) · person (DiffDrive, OdometryPublisher) · random_person ×3',
             fontsize=5.5, family=MONO, color=MUTED)
-    ax.text(470, BAR_Y + 67, 'world: supermarket.sdf · odom→base_link TF from DiffDrive via /tf',
+    ax.text(470, BAR_Y + 67, 'world: supermarket.sdf · odom→base_link TF from DiffDrive via /tf (/wheel_tf, unbridged, when localization:=ekf) · IMU 100 Hz',
             fontsize=5.5, family=MONO, color=MUTED)
 
     # Wires: Manhattan routing through the gutters next to the cards
@@ -476,7 +501,7 @@ def rosdiag(path):
         document=dict(id='doc_smart_cart', name='Smart Cart follow-me (as implemented)',
                       description='Generated by docs/architecture/make_architecture.py',
                       rosDistro='jazzy', createdAt='2026-11-07T00:00:00.000Z',
-                      updatedAt='2026-12-04T00:00:00.000Z', appVersion='0.1.0'),
+                      updatedAt='2026-12-10T00:00:00.000Z', appVersion='0.1.0'),
         settings=dict(theme='system', topicNameDisplay='resolved',
                       showInterfacePackagePrefix=True, autoConnectRequiresTypeMatch=False,
                       defaultEdgeShape='step', snapToGrid=True, gridSize=16,

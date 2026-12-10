@@ -99,7 +99,7 @@
 | rw, cv | random walk, constant velocity | model ของ Kalman filter: ผู้ใช้อยู่นิ่ง หรือเดินด้วยความเร็วคงที่ |
 | rms | root mean square | รากที่สองของค่าเฉลี่ยของกำลังสอง ใช้บอกขนาดของ error |
 | CLO | Course Learning Outcome | ผลการเรียนรู้ของรายวิชา FRA502 |
-| IMU | Inertial Measurement Unit | เซนเซอร์วัดความเร่งและความเร็วเชิงมุม (ไม่ได้ใช้) |
+| IMU | Inertial Measurement Unit | เซนเซอร์วัดความเร่งและความเร็วเชิงมุม (ใช้แค่ gyro ใน `localization:=ekf`, ข้อ 4.6) |
 
 ### สัญลักษณ์ในสมการ
 
@@ -1081,7 +1081,7 @@ python3 scripts/experiments/summon_test.py [ฉาก...] [--launch localization
 
 <p align="center"><a href="Presentation/Smart_Cart_Architecture_A4.pdf"><img src="docs/media/architecture.png" width="900" alt="ROS 2 System Architecture"></a></p>
 
-*รูป: node ทั้งหมดของระบบ กล่องเส้นทึบคือ node ที่เขียนเอง กล่องเส้นประคือ node สำเร็จรูปหรือใช้ทดสอบ กล่องพื้นเทาคือ node ที่มีเฉพาะใน sim แถบล่างคือ Gazebo กับ `ros_gz_bridge` เส้นเขียวคือ topic วิ่งจากผู้ส่ง (จุด) ไปผู้รับ (หัวลูกศร) เส้นประสีน้ำเงินคือ service จาก client ไป server กล่อง follow node คือ follower ตัวที่ launch เลือก (`breadcrumb`, `lqr` หรือ `mpc` มี topic ชุดเดียวกัน) กล่องเหลืองบอกว่าแต่ละโหมดใครเป็นคนส่งคำสั่งให้รถ*
+*รูป: node ทั้งหมดของระบบ กล่องเส้นทึบคือ node ที่เขียนเอง กล่องเส้นประคือ node สำเร็จรูปหรือใช้ทดสอบ กล่องพื้นเทาคือ node ที่มีเฉพาะใน sim แถบล่างคือ Gazebo กับ `ros_gz_bridge` เส้นเขียวคือ topic วิ่งจากผู้ส่ง (จุด) ไปผู้รับ (หัวลูกศร) เส้นประสีน้ำเงินคือ service จาก client ไป server กล่อง follow node คือ follower ตัวที่ launch เลือก (`breadcrumb`, `lqr` หรือ `mpc` มี topic ชุดเดียวกัน) กล่องเหลืองบอกว่าแต่ละโหมดใครเป็นคนส่งคำสั่งให้รถ กล่อง `summon_node` ทำงานเฉพาะโหมด SUMMON และกล่อง `sensor_covariance_node → ekf_filter_node` เปิดเฉพาะ `localization:=ekf`*
 
 ผังนี้สร้างจากรายการ publisher/subscriber ในโค้ด ([PDF ขนาด A4](Presentation/Smart_Cart_Architecture_A4.pdf), เปิดแก้ใน [ROS2 Diagrammer](https://pboon09.github.io/ros2_diagrammer/) ได้ด้วยไฟล์ [`architecture.rosdiag.json`](docs/architecture/architecture.rosdiag.json)) เส้นเขียวคือ topic เส้นประน้ำเงินคือ service
 
@@ -1145,7 +1145,7 @@ python3 scripts/experiments/summon_test.py [ฉาก...] [--launch localization
 | `/scan` | `sensor_msgs/msg/LaserScan` | Gazebo → follow node, obstacle_stop_node |
 | `/ultrasonic/left`, `/ultrasonic/right` | `sensor_msgs/msg/LaserScan` | Gazebo → obstacle_stop_node (ด้านหน้า, แบบ `basket`) |
 | `/ultrasonic/rear_left`, `/ultrasonic/rear_right` | `sensor_msgs/msg/LaserScan` | Gazebo → obstacle_stop_node (ด้านหลัง, แบบ `bumper`) |
-| `/odom` | `nav_msgs/msg/Odometry` | Gazebo หรือ diff_drive_controller → navigation_node, uwb_simulator_node |
+| `/odom` | `nav_msgs/msg/Odometry` | Gazebo หรือ diff_drive_controller → navigation_node, uwb_simulator_node, sensor_covariance_node (`localization:=ekf`) |
 | `/smart_cart/ground_truth`, `/person/ground_truth` | `nav_msgs/msg/Odometry` | Gazebo → uwb_simulator_node, random_person_node |
 | `/person/cmd_vel` | `geometry_msgs/msg/Twist` | teleop_person_node → Gazebo |
 | `/remote/button`, `/remote/button_int` | `std_msgs/msg/String`, `Int32` | teleop_person_node → ไม่มีผู้รับ (โหมดเปลี่ยนผ่าน service) |
@@ -1188,7 +1188,7 @@ python3 scripts/experiments/summon_test.py [ฉาก...] [--launch localization
 | `base_link` | local (body frame) +x หน้ารถ, +y ซ้าย (REP-103) | กลางตัวรถ | `DiffDrive` ผ่าน bridge หรือ `diff_drive_controller` | ตำแหน่งผู้ใช้จาก UWB, คำสั่ง (v, ω), corridor ของ LiDAR |
 | `lidar_link`, ultrasonic, anchor, ล้อ | sensor frame | ตามที่ติดใน URDF | `robot_state_publisher` | `header.frame_id` ของข้อมูลแต่ละ sensor |
 
-รถรู้ตำแหน่งตัวเองจาก wheel odometry อย่างเดียว (dead reckoning): นับรอบล้อขับ ได้ `v = r(ω_R + ω_L)/2`, `ω = r(ω_R − ω_L)/b` แล้ว integrate `x += v cos ψ Δt`, `y += v sin ψ Δt`, `ψ += ω Δt` เริ่มจาก (0, 0, 0) ตอนเกิด ส่งออกเป็น `/odom` และ TF `odom → base_link` follow node อ่านด้วย `lookup_transform('odom', 'base_link', t)` ได้ `c, ψ` แล้วแปลงตำแหน่งผู้ใช้ `z_odom = c + R(ψ)·z` (ข้อ 5.1) ถ้า TF เก่ากว่า 0.5 s รถหยุด
+ค่าเริ่มต้น (`localization:=wheel`) รถรู้ตำแหน่งตัวเองจาก wheel odometry อย่างเดียว (dead reckoning): นับรอบล้อขับ ได้ `v = r(ω_R + ω_L)/2`, `ω = r(ω_R − ω_L)/b` แล้ว integrate `x += v cos ψ Δt`, `y += v sin ψ Δt`, `ψ += ω Δt` เริ่มจาก (0, 0, 0) ตอนเกิด ส่งออกเป็น `/odom` และ TF `odom → base_link` (ถ้า `localization:=ekf` TF เส้นนี้มาจาก `ekf_filter_node` แทน) follow node อ่านด้วย `lookup_transform('odom', 'base_link', t)` ได้ `c, ψ` แล้วแปลงตำแหน่งผู้ใช้ `z_odom = c + R(ψ)·z` (ข้อ 5.1) ถ้า TF เก่ากว่า 0.5 s รถหยุด
 
 ไม่มี `map` และไม่มีอะไรแก้ drift ของ odom แต่ไม่ทำให้ตามผิด เพราะ UWB วัดผู้ใช้ใหม่ในพิกัดรถทุก 50 ms และรอยทางเก็บอยู่ใน `odom` เดียวกับผู้ใช้ error ของ odom จึงหักล้างกัน LiDAR กับ ultrasonic ก็วัดเทียบตัวรถอยู่แล้ว กรณีที่ยังกระทบคือล้อลื่นระหว่างที่กำลังตาม ทำให้รอยทางช่วงนั้นบิด (ปัญหาข้อ 4) IMU + EKF (`robot_localization`) มีให้ลองแล้ว (`localization:=ekf`, [ข้อ 4.6](#46-imu--ekf-localizationekf)) ลด drift ของมุมได้เกือบหมด แต่ยังเป็นการวัดแบบสัมพัทธ์ ถ้าต้องรู้ตำแหน่งในร้านจริงยังต้องมี map + AMCL ซึ่งยังไม่ได้ทำ
 
@@ -1262,6 +1262,7 @@ python3 scripts/experiments/summon_test.py [ฉาก...] [--launch localization
 | ชื่อไฟล์ | `uwb_filter_node.py` ไม่ใช่ node | เปลี่ยนเป็น `person_filter.py` |
 | localization | ตำแหน่งรถมาจากการนับรอบล้ออย่างเดียว ล้อลื่นตอนหมุนแล้วมุมผิดตลอด | เพิ่ม IMU + EKF (`localization:=ekf`) error ตอนจบลดจาก 1.82 m / 46° เหลือ 0.02 m / 0.1° ([ข้อ 4.6](#46-imu--ekf-localizationekf), [6.11](#611-imu--ekf-เทียบกับ-wheel-odometry)) |
 | โหมด | มีแค่ตามผู้ใช้ เรียกรถจากที่อื่นไม่ได้ | เพิ่มโหมด SUMMON (ปุ่ม 4) อ้อมชั้นวางด้วย Bug2 + TangentBug ไม่ต้องมีแผนที่ ถึงทุกฉาก 14/14 ([ข้อ 5.9](#59-โหมดเรียกรถ-summon), [6.12](#612-โหมดเรียกรถ-summon)) |
+| การทดสอบ | ไม่มี unit test ของโหมดใหม่ | [`test_summon.py`](packages/smart_cart_behaviour/test/test_summon.py) (เดินเลียบขอบ, เลือกข้าง, ท้ายรถ, โหมดถูกปฏิเสธเมื่อไม่มี UWB, covariance ของ wheel odom) รวม unit test ทั้งหมด 65 ข้อ `colcon test` ไม่มีข้อไหนล้ม (ข้าม 2 ข้อ) และสคริปต์ใน sim `summon_test.py`, `measure_odom_drift.py` |
 | `start_all.launch.py` | ตำแหน่ง spawn ของรถและผู้ใช้เขียนตายในโค้ด | argument `cart_x/y/yaw`, `person_x/y/yaw` ([ข้อ 6.13](#613-วางรถและผู้ใช้ที่จุดเริ่มอื่น)) |
 
 ### ปัญหาที่ยังติดอยู่
