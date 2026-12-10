@@ -1,0 +1,5 @@
+# Loaded after controllers.yaml when localization:=ekf (xacro odom_tf:=false):
+# the EKF publishes odom -> base_link, so the controller must not.
+diff_drive_controller:
+  ros__parameters:
+    enable_odom_tf: false

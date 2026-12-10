@@ -1,6 +1,6 @@
 # Change the mode of navigation_node (service /nav/set_mode).
-string mode            # IDLE | FOLLOW | STOP | MANUAL (case does not matter)
+string mode            # IDLE | FOLLOW | STOP | MANUAL | SUMMON (case does not matter)
 ---
-bool success           # false: unknown mode, or FOLLOW while the UWB tag is not heard
+bool success           # false: unknown mode, or FOLLOW/SUMMON while the UWB tag is not heard
 string message         # e.g. "mode=FOLLOW" or why it was refused
 string current_mode    # mode after the call (unchanged when refused)

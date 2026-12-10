@@ -197,6 +197,8 @@ def path_length(path):
 class FollowMeBreadcrumbNode(Node):
     """Carrot following along the user's trail, with LiDAR avoidance."""
 
+    ACTIVE_MODE = 'FOLLOW'      # navigation mode in which this node drives
+
     def __init__(self, node_name='follow_me_breadcrumb_node'):
         super().__init__(node_name)
 
@@ -280,7 +282,7 @@ class FollowMeBreadcrumbNode(Node):
             return
         self.get_logger().info(f'[MODE] {self._mode} → {new_mode}')
         self._mode = new_mode
-        if new_mode != 'FOLLOW':
+        if new_mode != self.ACTIVE_MODE:
             self._stop()
         else:
             self._reset_follow_state()
@@ -297,7 +299,7 @@ class FollowMeBreadcrumbNode(Node):
 
     def _filter_uwb(self, d, dt=None):
         """One Kalman update per measurement, in odom with the cart pose of now."""
-        if self._mode != 'FOLLOW' or not self._update_cart():
+        if self._mode != self.ACTIVE_MODE or not self._update_cart():
             return
         raw = trilaterate(d)
         if raw is None:
@@ -588,7 +590,7 @@ class FollowMeBreadcrumbNode(Node):
     # ── Control loop ──────────────────────────────────────────────────────
 
     def _control_loop(self):
-        if self._mode != 'FOLLOW':
+        if self._mode != self.ACTIVE_MODE:
             return
         now = self._now()
 

@@ -106,6 +106,7 @@ REMOTE_BUTTONS = {
     '1': ('STOP',   1, 'STOP'),
     '2': ('FOLLOW', 2, 'FOLLOW'),
     '3': ('IDLE',   3, 'IDLE'),
+    '4': ('SUMMON', 4, 'SUMMON'),
 }
 
 BANNER = """
@@ -116,7 +117,7 @@ BANNER = """
 |  W/Up  Forward        |  1 -> STOP  (cart stops)     |
 |  S/Dn  Backward       |  2 -> FOLLOW-ME              |
 |  A/Lt  Turn left      |  3 -> IDLE  (standby)        |
-|  D/Rt  Turn right     |                              |
+|  D/Rt  Turn right     |  4 -> SUMMON (come to me)    |
 |  SPACE Stop (instant) |  SPEED:  + / -  adjust       |
 |                       |          R      reset         |
 +------------------------------------------------------+

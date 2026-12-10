@@ -14,6 +14,7 @@ P control) and follow_me_mpc_node (follower:=mpc, along the trail, MPC).
     python3 scripts/experiments/compare_followers.py breadcrumb mpc --route walkback
     python3 scripts/experiments/compare_followers.py --nlos 0.3 breadcrumb   # UWB NLOS
     python3 scripts/experiments/compare_followers.py --drive ros2_control breadcrumb
+    python3 scripts/experiments/compare_followers.py --launch localization:=ekf breadcrumb
 
 Each run starts its own headless simulation (start_all.launch.py
 gui:=false follower:=...). Routes (person waypoints, world frame):
@@ -236,7 +237,7 @@ def stop_node(name):
 
 
 def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw',
-              drive='gz', nlos=0.0, layout='basket', load=False):
+              drive='gz', nlos=0.0, layout='basket', load=False, **extra):
     # A gz server left over from an earlier run shares the topics and the new
     # one never publishes; clear it first
     subprocess.run(['pkill', '-9', '-f', 'gz sim -r'], check=False)
@@ -245,7 +246,8 @@ def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw'
         ['ros2', 'launch', 'smart_cart_behaviour', 'start_all.launch.py', 'gui:=false',
          f'follower:={follower}', f'random_people:={str(random_people).lower()}',
          f'person_filter:={person_filter}', f'drive:={drive}', f'nlos:={nlos}',
-         f'sensor_layout:={layout}', f'basket_load:={str(load).lower()}'],
+         f'sensor_layout:={layout}', f'basket_load:={str(load).lower()}',
+         *[f'{k}:={v}' for k, v in extra.items()]],
         stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
@@ -257,12 +259,13 @@ def start_sim(log, follower='breadcrumb', random_people=True, person_filter='rw'
 
 
 def run(follower, route, random_people=True, dropout=0.0, person_filter='rw',
-        drive='gz', nlos=0.0, layout='basket', load=False):
+        drive='gz', nlos=0.0, layout='basket', load=False, extra=None):
+    extra = extra or {}
     dropout_sec = dropout
     os.makedirs(LOG_DIR, exist_ok=True)
     sim_log = open(os.path.join(LOG_DIR, f'{follower}_{route}_sim.log'), 'w')
     sim = start_sim(sim_log, follower, random_people, person_filter, drive, nlos,
-                    layout, load)
+                    layout, load, **extra)
     lowbox_placed = route != 'lowbox'
     time.sleep(3)
     waypoints = ROUTES[route]
@@ -388,7 +391,7 @@ def run(follower, route, random_people=True, dropout=0.0, person_filter='rw',
     return dict(
         follower=follower, route=route, trace=trace, peds=peds,
         random_people=random_people, dropout=dropout_sec, person_filter=person_filter,
-        drive=drive, nlos=nlos, layout=layout, load=load,
+        drive=drive, nlos=nlos, layout=layout, load=load, extra=extra,
         mpc_fallbacks=log_text.count('[MPC] OSQP'),
         min_ped=min(ped_dists, default=math.inf),
         min_user=min(person_gap(c, p) for _, c, p in trace),
@@ -460,6 +463,10 @@ def plot(results):
         out = out.replace('.png', '_nlos.png')
     if results[0]['drive'] != 'gz':
         out = out.replace('.png', f"_{results[0]['drive']}.png")
+    if results[0]['extra']:
+        # Experimental launch args: keep the figures in docs/media untouched
+        tag = '_'.join(f'{k}{v}' for k, v in results[0]['extra'].items())
+        out = os.path.join(LOG_DIR, os.path.basename(out).replace('.png', f'_{tag}.png'))
     if results[0]['layout'] != 'basket':
         out = out.replace('.png', f"_{results[0]['layout']}.png")
     if results[0]['load']:
@@ -506,9 +513,15 @@ def main():
         del args[i:i + 2]
     load = '--load' in args
     args = [a for a in args if a != '--load']
+    extra = {}                    # --launch name:=value (repeatable)
+    while '--launch' in args:
+        i = args.index('--launch')
+        k, v = args[i + 1].split(':=')
+        extra[k] = v
+        del args[i:i + 2]
     followers = args or ['direct', 'breadcrumb']
-    results = [run(f, route, random_people, dropout, person_filter, drive, nlos, layout, load)
-               for f in followers]
+    results = [run(f, route, random_people, dropout, person_filter, drive, nlos, layout, load,
+                   extra) for f in followers]
     print(f"{'follower':<11} {'reached':>7} {'min gap':>8} {'touch s':>8} "
           f"{'stuck s':>8} {'avoid':>6} {'final d':>8} {'time s':>7} {'ped gap':>8} "
           f"{'user gap':>9} {'mpc fb':>7}")

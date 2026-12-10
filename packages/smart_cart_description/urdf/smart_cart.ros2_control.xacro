@@ -10,7 +10,7 @@
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <xacro:macro name="smart_cart_ros2_control" params="controllers_file">
+  <xacro:macro name="smart_cart_ros2_control" params="controllers_file odom_tf">
 
     <ros2_control name="SmartCartDrive" type="system">
       <hardware>
@@ -42,6 +42,10 @@
       <plugin filename="gz_ros2_control-system"
               name="gz_ros2_control::GazeboSimROS2ControlPlugin">
         <parameters>${controllers_file}</parameters>
+        <!-- odom_tf false: the EKF publishes odom -> base_link instead -->
+        <xacro:unless value="${str(odom_tf).lower() == 'true'}">
+          <parameters>${controllers_file.replace('controllers.yaml', 'controllers_ekf.yaml')}</parameters>
+        </xacro:unless>
         <ros>
           <remapping>/diff_drive_controller/odom:=/odom</remapping>
           <remapping>/diff_drive_controller/tf_odometry:=/tf</remapping>
