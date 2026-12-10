@@ -22,6 +22,12 @@ front; bumper = LiDAR in the front bumper, ultrasonic at the rear):
 Goods in the basket (to see what they hide from the LiDAR):
   ros2 launch smart_cart_behaviour start_all.launch.py basket_load:=true
 
+Localization (default wheel = odom -> base_link from wheel odometry only;
+ekf = wheel odometry + IMU gyro fused by robot_localization, which is
+then the only publisher of odom -> base_link):
+  ros2 launch smart_cart_behaviour start_all.launch.py localization:=ekf
+Slippery driven wheels (to test the EKF): drive_mu:=0.3
+
 UWB blocked by shelves (non line of sight, extra range in metres):
   ros2 launch smart_cart_behaviour start_all.launch.py nlos:=0.3
 
@@ -73,6 +79,7 @@ def generate_launch_description():
     rp_sdf_file     = os.path.join(gz_pkg,   'models', 'random_person.sdf')
     bridge_config   = os.path.join(gz_pkg,   'config', 'ros_gz_bridge.yaml')
     controllers     = os.path.join(gz_pkg,   'config', 'controllers.yaml')
+    ekf_config      = os.path.join(gz_pkg,   'config', 'ekf.yaml')
     rviz_config     = os.path.join(gz_pkg,   'config', 'smart_cart.rviz')
     follower_config = os.path.join(get_package_share_directory('smart_cart_behaviour'),
                                    'config', 'follower.yaml')
@@ -93,13 +100,19 @@ def generate_launch_description():
     nlos = LaunchConfiguration('nlos')
     sensor_layout = LaunchConfiguration('sensor_layout')
     basket_load = LaunchConfiguration('basket_load')
+    localization = LaunchConfiguration('localization')
+    drive_mu = LaunchConfiguration('drive_mu')
+    use_ekf = EqualsSubstitution(localization, 'ekf')
     use_ros2_control = EqualsSubstitution(drive, 'ros2_control')
     bumper = EqualsSubstitution(sensor_layout, 'bumper')
 
     robot_urdf = ParameterValue(
         Command(['xacro ', xacro_file, ' drive:=', drive,
                  ' controllers_file:=', controllers,
-                 ' sensor_layout:=', sensor_layout, ' basket_load:=', basket_load]),
+                 ' sensor_layout:=', sensor_layout, ' basket_load:=', basket_load,
+                 ' odom_tf:=', PythonExpression(["'false' if '", localization,
+                                                 "' == 'ekf' else 'true'"]),
+                 ' drive_mu:=', drive_mu]),
         value_type=str)
 
     return LaunchDescription([
@@ -128,6 +141,24 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'basket_load', default_value='false', choices=['true', 'false'],
             description='true = a box of goods in the basket'),
+
+        # Start poses (world frame). Nothing on the cart uses them: UWB is
+        # relative to the cart and odom starts at the cart's own spawn pose
+        DeclareLaunchArgument('cart_x', default_value='-8.0'),
+        DeclareLaunchArgument('cart_y', default_value='0.0'),
+        DeclareLaunchArgument('cart_yaw', default_value='0.0'),
+        DeclareLaunchArgument('person_x', default_value='-6.0'),
+        DeclareLaunchArgument('person_y', default_value='0.0'),
+        DeclareLaunchArgument('person_yaw', default_value='0.0'),
+
+        DeclareLaunchArgument(
+            'localization', default_value='wheel', choices=['wheel', 'ekf'],
+            description='wheel = odom -> base_link from wheel odometry, '
+                        'ekf = wheel odometry + IMU fused by robot_localization'),
+
+        DeclareLaunchArgument(
+            'drive_mu', default_value='1.0',
+            description='friction of the driven wheels (lower = they slip)'),
 
         DeclareLaunchArgument(
             'nlos', default_value='0.0',
@@ -182,8 +213,9 @@ def generate_launch_description():
                 arguments=[
                     '-name', 'smart_cart',
                     '-topic', '/robot_description',
-                    '-x', '-8.0', '-y', '0.0', '-z', '0.20',
-                    '-R', '0.0', '-P', '0.0', '-Y', '0.0',
+                    '-x', LaunchConfiguration('cart_x'), '-y', LaunchConfiguration('cart_y'),
+                    '-z', '0.20',
+                    '-R', '0.0', '-P', '0.0', '-Y', LaunchConfiguration('cart_yaw'),
                 ],
                 output='screen',
             ),
@@ -198,8 +230,9 @@ def generate_launch_description():
                 arguments=[
                     '-name', 'person',
                     '-file', person_sdf_file,
-                    '-x', '-6.0', '-y', '0.0', '-z', '0.12',
-                    '-R', '0.0', '-P', '0.0', '-Y', '0.0',
+                    '-x', LaunchConfiguration('person_x'),
+                    '-y', LaunchConfiguration('person_y'), '-z', '0.12',
+                    '-R', '0.0', '-P', '0.0', '-Y', LaunchConfiguration('person_yaw'),
                 ],
                 output='screen',
             ),
@@ -245,6 +278,27 @@ def generate_launch_description():
                 )
                 for ctrl in ('joint_state_broadcaster', 'diff_drive_controller')
             ],
+        ]),
+
+        # ── t=9  EKF: wheel odometry + IMU -> odom -> base_link ──────────
+        # (localization:=ekf; the drive layer then publishes on /wheel_tf)
+        TimerAction(period=9.0, actions=[
+            Node(
+                package='smart_cart_navigation',
+                executable='sensor_covariance_node',
+                name='sensor_covariance_node',
+                output='screen',
+                parameters=[{'use_sim_time': True}],
+                condition=IfCondition(use_ekf),
+            ),
+            Node(
+                package='robot_localization',
+                executable='ekf_node',
+                name='ekf_filter_node',
+                output='screen',
+                parameters=[ekf_config],
+                condition=IfCondition(use_ekf),
+            ),
         ]),
 
         # ── t=10  All ROS 2 nodes ────────────────────────────────────────

@@ -24,6 +24,7 @@ setup(
         'console_scripts': [
             'navigation_node     = smart_cart_navigation.navigation_node:main',
             'uwb_simulator_node  = smart_cart_navigation.uwb_simulator_node:main',
+            'sensor_covariance_node = smart_cart_navigation.sensor_covariance_node:main',
         ],
     },
 )

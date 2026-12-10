@@ -23,6 +23,15 @@
          (the only sensing behind the cart).
        basket_load: a box of goods in the basket (shows what it hides). -->
   <xacro:arg name="sensor_layout" default="basket"/>
+  <!-- odom_tf: true = the drive layer (DiffDrive plugin or
+       diff_drive_controller) publishes odom -> base_link on /tf (wheel
+       odometry only). false = it publishes on /wheel_tf, which is not
+       bridged, so the EKF (robot_localization, launch arg
+       localization:=ekf) is the only publisher of odom -> base_link. -->
+  <xacro:arg name="odom_tf" default="true"/>
+  <!-- Grip of the driven wheels (1.0 = default). Lower = wheels slip, to
+       test the IMU + EKF against wheel odometry (drive_mu:=0.3). -->
+  <xacro:arg name="drive_mu" default="1.0"/>
   <xacro:arg name="basket_load" default="false"/>
   <xacro:property name="bumper" value="${'$(arg sensor_layout)' == 'bumper'}"/>
 
@@ -204,8 +213,8 @@
 
   <!-- v1 wheel positions. Front = driven (DiffDrive), full grip.
        Rear = passive, near-frictionless so they slide like casters. -->
-  <xacro:omni_wheel name="front_left"  x=" 0.25" y=" 0.27" z="-0.15" mu="1.0"/>
-  <xacro:omni_wheel name="front_right" x=" 0.25" y="-0.27" z="-0.15" mu="1.0"/>
+  <xacro:omni_wheel name="front_left"  x=" 0.25" y=" 0.27" z="-0.15" mu="$(arg drive_mu)"/>
+  <xacro:omni_wheel name="front_right" x=" 0.25" y="-0.27" z="-0.15" mu="$(arg drive_mu)"/>
   <xacro:omni_wheel name="rear_left"   x="-0.25" y=" 0.27" z="-0.15" mu="0.02"/>
   <xacro:omni_wheel name="rear_right"  x="-0.25" y="-0.27" z="-0.15" mu="0.02"/>
 
@@ -612,6 +621,53 @@
   </xacro:if>
 
   <!-- ================================================ -->
+  <!-- IMU - centre of the chassis, 100 Hz              -->
+  <!-- Noise roughly a MEMS IMU (BMI088 / MPU-6050      -->
+  <!-- class): gyro 0.005 rad/s, accel 0.02 m/s^2       -->
+  <!-- ================================================ -->
+  <link name="imu_link">
+    <visual>
+      <geometry><box size="0.03 0.03 0.01"/></geometry>
+      <material name="grey_sensor"/>
+    </visual>
+    <inertial>
+      <mass value="0.01"/>
+      <inertia ixx="1e-6" iyy="1e-6" izz="1e-6" ixy="0" ixz="0" iyz="0"/>
+    </inertial>
+  </link>
+  <joint name="imu_joint" type="fixed">
+    <parent link="base_link"/>
+    <child  link="imu_link"/>
+    <origin xyz="0 0 ${cart_height/2 + 0.015}" rpy="0 0 0"/>
+  </joint>
+  <xacro:macro name="imu_noise" params="sd bias">
+    <noise type="gaussian">
+      <mean>0</mean><stddev>${sd}</stddev>
+      <bias_mean>${bias}</bias_mean><bias_stddev>${bias / 2}</bias_stddev>
+    </noise>
+  </xacro:macro>
+  <gazebo reference="imu_link">
+    <sensor name="imu" type="imu">
+      <gz_frame_id>imu_link</gz_frame_id>
+      <topic>imu</topic>
+      <update_rate>100</update_rate>
+      <always_on>true</always_on>
+      <imu>
+        <angular_velocity>
+          <x><xacro:imu_noise sd="0.005" bias="0.0005"/></x>
+          <y><xacro:imu_noise sd="0.005" bias="0.0005"/></y>
+          <z><xacro:imu_noise sd="0.005" bias="0.0005"/></z>
+        </angular_velocity>
+        <linear_acceleration>
+          <x><xacro:imu_noise sd="0.02" bias="0.01"/></x>
+          <y><xacro:imu_noise sd="0.02" bias="0.01"/></y>
+          <z><xacro:imu_noise sd="0.02" bias="0.01"/></z>
+        </linear_acceleration>
+      </imu>
+    </sensor>
+  </gazebo>
+
+  <!-- ================================================ -->
   <!-- DIFFERENTIAL DRIVE PLUGIN - v1 proven values    -->
   <!-- ================================================ -->
   <xacro:if value="${'$(arg drive)' == 'gz'}">
@@ -629,7 +685,7 @@
       <odom_publish_frequency>20</odom_publish_frequency>
       <topic>cmd_vel</topic>
       <odom_topic>odom</odom_topic>
-      <tf_topic>/tf</tf_topic>
+      <tf_topic>${'/tf' if '$(arg odom_tf)' == 'true' else '/wheel_tf'}</tf_topic>
       <frame_id>odom</frame_id>
       <child_frame_id>base_link</child_frame_id>
     </plugin>
@@ -646,7 +702,8 @@
 
   <xacro:if value="${'$(arg drive)' == 'ros2_control'}">
     <xacro:include filename="$(find smart_cart_description)/urdf/smart_cart.ros2_control.xacro"/>
-    <xacro:smart_cart_ros2_control controllers_file="$(arg controllers_file)"/>
+    <xacro:smart_cart_ros2_control controllers_file="$(arg controllers_file)"
+                                   odom_tf="$(arg odom_tf)"/>
   </xacro:if>
 
   <gazebo>
