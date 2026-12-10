@@ -77,6 +77,8 @@ SUMMON_TUNING = {
 
 STATIC_FIXED_M = 0.3       # hits this close to a "person" that never moved are static
 CLEAR_RESET_SEC = 1.0      # way ahead clear this long -> the wait for a person restarts
+LEAVE_HALF_M = 0.45        # free corridor to the user needed to leave a shelf
+                           # (cart half width + 20 cm: it turns as it leaves)
 WALL_TRACK_M = 0.5         # boundary point this close to the last one = same obstacle
 CART_HALF_L = 0.35
 CART_HALF_W = 0.25
@@ -187,6 +189,7 @@ class SummonNode(FollowMeBreadcrumbNode):
         self._wait_since = None
         self._clear_since = None
         self._fixed = np.empty((0, 2))  # "people" that never moved (odom)
+        self._still_xy = (np.empty(0), np.empty(0))
         self._published_state = None
         self._idle_requested = False
 
@@ -209,8 +212,9 @@ class SummonNode(FollowMeBreadcrumbNode):
     def _classify(self, hits, now):
         """(x, y of static points, x, y of people) in base_link."""
         _, ranges, hx, hy, valid = hits
+        moved = self._moved(hx, hy, valid, now)
         people = valid & (self._small_objects(ranges, hx, hy, valid, self._scan_wraps()) |
-                          self._moved(hx, hy, valid, now))
+                          moved)
         if np.any(people) and len(self._fixed):
             # Person-sized things that stood still for person_wait (a box,
             # a display) are obstacles from then on
@@ -219,6 +223,8 @@ class SummonNode(FollowMeBreadcrumbNode):
                                          axis=2), axis=1) < STATIC_FIXED_M
             people[np.flatnonzero(people)[near]] = False
         static = valid & ~people
+        still = people & ~moved           # person-sized but not moving (yet)
+        self._still_xy = (hx[still], hy[still])
         return hx[static], hy[static], hx[people], hy[people]
 
     def _goal_free(self, sx, sy, goal_cart, dist):
@@ -226,7 +232,33 @@ class SummonNode(FollowMeBreadcrumbNode):
         the user)."""
         length = min(self.leave_free_m, max(0.0, dist - self.arrive_dist))
         heading = math.atan2(goal_cart[1], goal_cart[0])
-        return corridor_distance(sx, sy, heading, length) == math.inf
+        return corridor_distance(sx, sy, heading, length, LEAVE_HALF_M) == math.inf
+
+    def _person_block(self, px, py, front_static, front_people, now):
+        """'wait' while a person stands in the corridor ahead (stopped, as in
+        follow mode), 'fixed' once one has stood there for person_wait s (its
+        hits are static from then on), None when the way is clear of people.
+        The wait only restarts after the way has been clear for
+        CLEAR_RESET_SEC, so a flickering detection does not reset it."""
+        if front_people < self.obstacle_stop_dist and front_people < front_static:
+            self._clear_since = None
+            if self._wait_since is None:
+                self._wait_since = now
+            if now - self._wait_since < self.person_wait:
+                self.get_logger().info(f'[SUMMON] person {front_people:.2f} m ahead — waiting',
+                                       throttle_duration_sec=1.0)
+                self._stop()
+                return 'wait'
+            self._wait_since = None
+            ahead = (px > 0.0) & (body_gap(px, py) < self.obstacle_stop_dist + 0.3)
+            self._fixed = np.vstack((self._fixed, self._points_to_odom(px[ahead], py[ahead])))
+            return 'fixed'
+        if self._wait_since is not None:
+            if self._clear_since is None:
+                self._clear_since = now
+            if now - self._clear_since > CLEAR_RESET_SEC:
+                self._wait_since = self._clear_since = None
+        return None
 
     def _enter_wall(self, goal_odom, heading, sx, sy, why):
         # Turn towards the user's side: user to the right -> turn right,
@@ -269,6 +301,10 @@ class SummonNode(FollowMeBreadcrumbNode):
         if (not uwb_fresh or not self._update_cart() or
                 self._person_odom is None or self._kf_cycles < KALMAN_WARMUP or
                 self._scan is None):
+            self.get_logger().warn(
+                f'[SUMMON] holding: uwb_fresh={uwb_fresh} '
+                f'filter={self._kf_cycles}/{KALMAN_WARMUP} scan={self._scan is not None}',
+                throttle_duration_sec=2.0)
             self._stop()
             return
 
@@ -299,7 +335,7 @@ class SummonNode(FollowMeBreadcrumbNode):
         front_people = corridor_distance(px, py, 0.0, 3.0)
 
         if self._state.startswith('WALL'):
-            linear, angular = self._wall(goal_odom, goal_cart, dist, sx, sy,
+            linear, angular = self._wall(goal_odom, goal_cart, dist, sx, sy, px, py,
                                          front_static, front_people, now)
         else:
             linear, angular = self._go(goal_odom, goal_cart, dist, heading, sx, sy, px, py,
@@ -315,29 +351,15 @@ class SummonNode(FollowMeBreadcrumbNode):
 
     def _go(self, goal_odom, goal_cart, dist, heading, sx, sy, px, py, front_static,
             front_people, hits, now):
-        # A person ahead: wait for them, as in follow mode
-        if front_people < self.obstacle_stop_dist and front_people < front_static:
-            self._clear_since = None
-            if self._wait_since is None:
-                self._wait_since = now
-            if now - self._wait_since < self.person_wait:
-                self._set_state('WAIT', 'person ahead')
-                self.get_logger().info(f'[SUMMON] person {front_people:.2f} m ahead — waiting',
-                                       throttle_duration_sec=1.0)
-                self._stop()
-                return None, None
-            # Not moving away (or a small box): an obstacle, go round it
-            self._wait_since = None
-            ahead = (px > 0.0) & (body_gap(px, py) < self.obstacle_stop_dist + 0.3)
-            self._fixed = np.vstack((self._fixed, self._points_to_odom(px[ahead], py[ahead])))
+        block = self._person_block(px, py, front_static, front_people, now)
+        if block == 'wait':
+            self._set_state('WAIT', 'person ahead')
+            return None, None
+        if block == 'fixed':
+            # Not moving away (or a box / a shelf end seen head-on): go round
             self._enter_wall(goal_odom, heading, np.concatenate((sx, px)),
                              np.concatenate((sy, py)), 'person-sized object did not move')
             return 0.0, 0.0
-        if self._wait_since is not None:
-            if self._clear_since is None:
-                self._clear_since = now
-            if now - self._clear_since > CLEAR_RESET_SEC:
-                self._wait_since = self._clear_since = None
         if self._state != 'GO':
             self._set_state('GO')
 
@@ -365,11 +387,12 @@ class SummonNode(FollowMeBreadcrumbNode):
             linear = min(linear, self.caution_speed)
         return linear, angular
 
-    def _wall(self, goal_odom, goal_cart, dist, sx, sy, front_static, front_people, now):
+    def _wall(self, goal_odom, goal_cart, dist, sx, sy, px, py, front_static,
+              front_people, now):
         side = self._wall_side
-        # A person in the way along the shelf: wait for them
-        if front_people < self.obstacle_stop_dist and front_people < front_static:
-            self._stop()
+        # A person in the way along the shelf: wait for them; something
+        # person-sized that never moves becomes part of the boundary
+        if self._person_block(px, py, front_static, front_people, now) == 'wait':
             return None, None
 
         if now - self._wall_t > self.min_wall_sec:
@@ -394,6 +417,13 @@ class SummonNode(FollowMeBreadcrumbNode):
                 self._enter_wall(goal_odom, heading, sx, sy, 'back at the hit point')
                 return 0.0, 0.0
 
+        # Along the boundary anything person-sized that stands still close
+        # beside the cart (a small box, someone at the shelf) is kept at the
+        # wall gap too, not driven into: the safety layer only looks ahead
+        stx, sty = self._still_xy
+        close = body_gap(stx, sty) < self.wall_gap + 0.2
+        sx, sy = np.concatenate((sx, stx[close])), np.concatenate((sy, sty[close]))
+        front_static = min(front_static, corridor_distance(stx[close], sty[close], 0.0, 3.0))
         track = None
         if self._wall_pt is not None and len(sx):
             pts = self._points_to_odom(sx, sy)
