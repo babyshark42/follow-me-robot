@@ -124,7 +124,8 @@ def run(name, extra_launch):
             rclpy.spin_once(n, timeout_sec=0.05)
             seen_summon |= n.mode == 'SUMMON'
             if not trace or time.monotonic() - t0 - trace[-1][0] >= 0.1:
-                trace.append((time.monotonic() - t0, n.cart, n.user))
+                trace.append((time.monotonic() - t0, n.cart, n.user,
+                              n.states[-1].split()[0] if n.states else 'GO'))
             if seen_summon and n.mode == 'IDLE':
                 break
         duration = time.monotonic() - t0
@@ -140,8 +141,12 @@ def run(name, extra_launch):
             os.killpg(sim.pid, signal.SIGKILL)
         log.close()
 
-    gaps = [clearance(c, boxes) for _, c, _ in trace]
+    gaps = [clearance(c, boxes) for _, c, _, _ in trace]
     touch = sum(0.1 for g in gaps if g < TOUCH_M)
+    k = min(range(len(gaps)), key=gaps.__getitem__)
+    print(f'   closest to a shelf: {gaps[k]:.2f} m at t={trace[k][0]:.1f} s, cart '
+          f'({trace[k][1][0]:.2f},{trace[k][1][1]:.2f},{math.degrees(trace[k][1][2]):.0f}°) '
+          f'in {trace[k][3]}', flush=True)
     path = sum(math.dist(a[1][:2], b[1][:2]) for a, b in zip(trace, trace[1:]))
     final = math.dist(trace[-1][1][:2], trace[-1][2][:2])
     done = any(s.startswith('DONE') for s in n.states)
@@ -161,10 +166,15 @@ def plot(r):
     for bx, by, sx, sy, _ in load_boxes():
         ax.add_patch(Rectangle((bx - sx / 2, by - sy / 2), sx, sy,
                                color='#9e9e9e', alpha=0.6, lw=0))
-    cx = [c[0] for _, c, _ in r['trace']]
-    cy = [c[1] for _, c, _ in r['trace']]
+    cx = [t[1][0] for t in r['trace']]
+    cy = [t[1][1] for t in r['trace']]
     ux, uy = r['trace'][-1][2][:2]
     ax.plot(cx, cy, '-', color='#e0561b', lw=2.2, label='cart')
+    # Boundary following drawn over the path (left / right of the shelf)
+    for state, color in (('WALL_LEFT', '#7b3fbf'), ('WALL_RIGHT', '#1a9e6a')):
+        wx = [t[1][0] if t[3] == state else float('nan') for t in r['trace']]
+        wy = [t[1][1] if t[3] == state else float('nan') for t in r['trace']]
+        ax.plot(wx, wy, '-', color=color, lw=2.6, label=state.lower())
     ax.plot(cx[0], cy[0], 'o', color='#e0561b')
     ax.plot(ux, uy, 's', color='#1e6fd9', label='user')
     ax.add_patch(plt.Circle((ux, uy), 1.0, fill=False, ls='--', color='#1e6fd9'))

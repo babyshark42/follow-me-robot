@@ -80,6 +80,8 @@ CLEAR_RESET_SEC = 1.0      # way ahead clear this long -> the wait for a person 
 LEAVE_HALF_M = 0.45        # free corridor to the user needed to leave a shelf
                            # (cart half width + 20 cm: it turns as it leaves)
 WALL_TRACK_M = 0.5         # boundary point this close to the last one = same obstacle
+OTHER_KEEP_M = 0.25        # WALL: least gap to things on the far side
+PIVOT_X = 0.25             # driven (front) axle in base_link: the cart turns about it
 CART_HALF_L = 0.35
 CART_HALF_W = 0.25
 CORRIDOR_HALF = 0.35       # corridor the cart sweeps (+10 cm)
@@ -141,9 +143,40 @@ def wall_follow_command(x, y, side, gap_want, see, speed, front, front_turn,
     tangent = phi - side * math.pi / 2
     heading = wrap(tangent + side * k_gap * (gaps[i] - gap_want))
     heading = max(-math.pi / 2, min(math.pi / 2, heading))
-    angular = max(-w_max, min(w_max, k_heading * heading))
+    angular = k_heading * heading
     linear = speed * max(0.0, math.cos(heading))
+    # Something on the other side closer than OTHER_KEEP_M (the next shelf
+    # across a 1.5 m gap while turning round a shelf end): turn so that the
+    # part of the cart beside it moves away, and slow down. The cart pivots
+    # on its front axle (x = PIVOT_X): beside the front, turn the nose
+    # towards the followed boundary; beside the rear, turn the other way,
+    # which swings the rear away (turning the nose away would swing it in)
+    other = (gaps < OTHER_KEEP_M) & (side * y < -0.2)
+    if np.any(other):
+        j = np.flatnonzero(other)[np.argmin(gaps[other])]
+        push = (OTHER_KEEP_M - float(gaps[j])) / OTHER_KEEP_M
+        rear = x[j] < PIVOT_X - 0.1
+        angular += (-side if rear else side) * w_max * push
+        linear *= 1.0 - 0.5 * push
+    angular = max(-w_max, min(w_max, angular))
     return linear, angular, i
+
+
+def choose_side(x, y, heading, step=math.radians(5), look=1.5):
+    """Which way round the obstacle ahead: +1 = keep it on the left (turn
+    right), -1 = keep it on the right (turn left). Takes the side whose first
+    free direction (corridor free for `look` m) is closer to the direction
+    of the user, `heading` (base_link), as TangentBug does, so the cart goes
+    round the end of a shelf that is nearer the user instead of a fixed or
+    random side."""
+    for k in range(1, int(math.pi / step) + 1):
+        left = corridor_distance(x, y, heading + k * step, look) == math.inf
+        right = corridor_distance(x, y, heading - k * step, look) == math.inf
+        if left != right:
+            return -1.0 if left else 1.0
+        if left:
+            break
+    return 1.0 if heading < 0.0 else -1.0
 
 
 def distance_to_line(p, a, b):
@@ -261,21 +294,24 @@ class SummonNode(FollowMeBreadcrumbNode):
         return None
 
     def _enter_wall(self, goal_odom, heading, sx, sy, why):
-        # Turn towards the user's side: user to the right -> turn right,
-        # keeping the obstacle on the left. Straight ahead -> freer side
-        if abs(heading) > 0.15:
-            side = 1.0 if heading < 0.0 else -1.0
-        else:
-            left = corridor_distance(sx, sy, math.pi / 2, 2.0)
-            right = corridor_distance(sx, sy, -math.pi / 2, 2.0)
-            side = 1.0 if right >= left else -1.0
+        side = choose_side(sx, sy, heading)
         if self._sides_tried == 1:
             side = -self._wall_side         # second try: the other way round
         self._wall_side = side
         self._hit = self._cart[:2]
         self._hit_dist = math.dist(self._hit, goal_odom)
         self._wall_len = 0.0
-        self._wall_pt = None
+        # Start on the obstacle that was hit (nearest point in the corridor
+        # ahead), not whatever else is nearest on the chosen side: entering
+        # at a shelf corner, the cart's side can face another shelf or a box
+        # across the aisle, and following that one loops round the wrong
+        # obstacle
+        ahead = (sx > 0.0) & (np.abs(sy) < CORRIDOR_HALF + 0.2)
+        if np.any(ahead):
+            i = np.flatnonzero(ahead)[np.argmin(np.hypot(sx[ahead], sy[ahead]))]
+            self._wall_pt = tuple(self._to_odom(sx[i], sy[i]))
+        else:
+            self._wall_pt = None
         self._wall_t = self._now()
         self._sides_tried += 1
         self._set_state('WALL_LEFT' if side > 0 else 'WALL_RIGHT', why)

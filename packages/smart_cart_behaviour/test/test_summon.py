@@ -11,7 +11,8 @@ import math
 import numpy as np
 import pytest
 import rclpy
-from smart_cart_behaviour.summon_node import (body_gap, corridor_distance, distance_to_line,
+from smart_cart_behaviour.summon_node import (body_gap, choose_side, corridor_distance,
+                                              distance_to_line,
                                               SummonNode, wall_follow_command)
 from smart_cart_navigation.navigation_node import NavigationNode
 from smart_cart_navigation.sensor_covariance_node import wheel_twist_covariance
@@ -136,3 +137,29 @@ def test_wheel_odometry_is_trusted_less_for_yaw_rate_while_turning():
     assert turning[35] > straight[35]
     assert straight[0] == pytest.approx(0.05 ** 2)
     assert straight[7] < straight[0]         # no sideways motion
+
+
+def test_goes_round_the_end_of_the_shelf_nearer_the_user():
+    # Shelf across the way from y = -2.0 to y = 0.6: its left end is nearer,
+    # so with the user straight ahead the cart turns left (shelf on its right)
+    ys = np.arange(-2.0, 0.6, 0.05)
+    x, y = np.full_like(ys, 1.2), ys
+    assert choose_side(x, y, 0.0) == -1.0
+    assert choose_side(x, -y, 0.0) == 1.0     # mirror image: turn right
+
+
+def test_wall_follow_moves_the_cart_away_from_a_shelf_on_the_other_side():
+    lx, ly = shelf(-1.0, 1.5, 0.65)           # followed, on the left
+    _, w_alone, _ = wall_follow_command(lx, ly, 1.0, 0.40, 1.5, 0.35, math.inf, 0.45)
+
+    def with_other(x0, x1):
+        rx, ry = shelf(x0, x1, -0.35)         # 0.10 m off the right side
+        return wall_follow_command(np.concatenate((lx, rx)), np.concatenate((ly, ry)),
+                                   1.0, 0.40, 1.5, 0.35, math.inf, 0.45)
+    # Beside the front: nose towards the followed shelf (left), slower
+    v, w, _ = with_other(0.5, 1.0)
+    assert w > w_alone + 0.2 and v < 0.35
+    # Beside the rear: the cart pivots on its front axle, so turning right
+    # swings the rear left, away from it
+    _, w, _ = with_other(-0.6, -0.2)
+    assert w < w_alone - 0.2
