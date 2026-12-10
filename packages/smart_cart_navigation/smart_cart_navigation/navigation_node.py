@@ -13,6 +13,9 @@ Modes
   FOLLOW  Follow-Me active - follow_me_node drives the cart.
   STOP    Remote button 1. Cart locked until button 2 pressed.
   MANUAL  cart_teleop_node drives the cart (via /cmd_vel_raw → safety).
+  SUMMON  summon_node drives the cart to the user (UWB position relative
+          to the cart, no map; Bug2 round shelves) and asks for IDLE on
+          arrival. Experimental.
 
 Remote buttons (teleop_person_node) call the mode service
 ----------------------------------------------------------
@@ -23,10 +26,10 @@ Remote buttons (teleop_person_node) call the mode service
 
 Service /nav/set_mode (smart_cart_interfaces/SetMode)
 -----------------------------------------------------
-  request: mode (IDLE | FOLLOW | STOP | MANUAL, any case)
+  request: mode (IDLE | FOLLOW | STOP | MANUAL | SUMMON, any case)
   reply:   success, message, current_mode
-  An unknown mode is refused, and FOLLOW is refused while the UWB tag is
-  not heard (nothing to follow).
+  An unknown mode is refused, and FOLLOW / SUMMON are refused while the
+  UWB tag is not heard (nothing to follow or drive to).
     ros2 service call /nav/set_mode smart_cart_interfaces/srv/SetMode "{mode: FOLLOW}"
   A service tells the caller at once whether the mode changed; with the
   old /nav/mode_cmd topic a press sent before discovery was lost silently.
@@ -63,7 +66,9 @@ MODE_IDLE   = 'IDLE'
 MODE_FOLLOW = 'FOLLOW'
 MODE_STOP   = 'STOP'
 MODE_MANUAL = 'MANUAL'
-VALID_MODES = {MODE_IDLE, MODE_FOLLOW, MODE_STOP, MODE_MANUAL}
+MODE_SUMMON = 'SUMMON'
+VALID_MODES = {MODE_IDLE, MODE_FOLLOW, MODE_STOP, MODE_MANUAL, MODE_SUMMON}
+NEEDS_UWB   = {MODE_FOLLOW, MODE_SUMMON}
 
 UWB_VISIBLE_SEC = 1.0   # tag counts as visible if heard within this time
 
@@ -151,12 +156,12 @@ class NavigationNode(Node):
         response.success = False
         if requested not in VALID_MODES:
             response.message = (f'mode={self._mode}: unknown mode {request.mode!r} '
-                                f'(IDLE, FOLLOW, STOP, MANUAL)')
+                                f'(IDLE, FOLLOW, STOP, MANUAL, SUMMON)')
             self.get_logger().warn(f'[REMOTE] unknown mode {request.mode!r}')
-        elif (requested == MODE_FOLLOW and
+        elif (requested in NEEDS_UWB and
                 now_sec - self._last_target_sec >= UWB_VISIBLE_SEC):
-            response.message = f'mode={self._mode}: UWB tag not heard, cannot FOLLOW'
-            self.get_logger().warn('[REMOTE] FOLLOW refused - UWB tag not heard')
+            response.message = f'mode={self._mode}: UWB tag not heard, cannot {requested}'
+            self.get_logger().warn(f'[REMOTE] {requested} refused - UWB tag not heard')
         else:
             old = self._mode
             self._set_mode(requested)
@@ -191,7 +196,7 @@ class NavigationNode(Node):
     # WATCHDOG  -  if target lost for timeout → go IDLE
     # ════════════════════════════════════════════════════════════════════
     def _watchdog_cb(self):
-        if self._mode != MODE_FOLLOW:
+        if self._mode not in NEEDS_UWB:
             return
 
         now_sec = self.get_clock().now().nanoseconds / 1e9

@@ -43,6 +43,7 @@ Controls:
   1      remote STOP   - cart stops
   2      remote FOLLOW - cart follows person
   3      remote IDLE   - cart standby
+  4      remote SUMMON - cart drives to the person (experimental)
   +/-    person speed
   ESC    quit
 """
@@ -358,6 +359,15 @@ def generate_launch_description():
                 condition=IfCondition(EqualsSubstitution(follower, 'direct')),
             ),
 
+            # Summon mode ("come to me", experimental): drives in mode SUMMON
+            Node(
+                package='smart_cart_behaviour',
+                executable='summon_node',
+                name='summon_node',
+                output='screen',
+                parameters=[follower_config, {'use_sim_time': True}],
+            ),
+
             # Navigation state machine
             Node(
                 package='smart_cart_navigation',
@@ -417,7 +427,7 @@ def generate_launch_description():
             LogInfo(msg='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'),
             LogInfo(msg='  READY. Open a new terminal and run:'),
             LogInfo(msg='  ros2 run smart_cart_behaviour teleop_person_node'),
-            LogInfo(msg='  W/S=move  A/D=turn  2=FOLLOW  1=STOP  3=IDLE'),
+            LogInfo(msg='  W/S=move  A/D=turn  2=FOLLOW  1=STOP  3=IDLE  4=SUMMON'),
             LogInfo(msg='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'),
         ]),
 
