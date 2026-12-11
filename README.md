@@ -17,19 +17,19 @@
 >
 > **ขอบเขต:** simulation เท่านั้น (Gazebo Harmonic) ไม่มี hardware จริง ผลทั้งหมดวัดจาก ground truth ของ Gazebo
 
-README นี้เรียงจาก "ทำอะไร" → "รันยังไง" → "ทำงานยังไงทีละขั้น" → "สมการและค่าที่จูน" ส่วนรายละเอียดทุกการทดลอง ตารางผลเต็ม และประวัติการแก้ อยู่ใน [docs/README_full.md](docs/README_full.md)
+README นี้เน้น**ทฤษฎีและ ROS 2**: ทำอะไร → ทำงานยังไงทีละขั้น → สมการและค่าที่จูน → node / topic / TF ส่วนวิธีติดตั้งและรันอยู่[ท้ายไฟล์ (ข้อ 8)](#8-ติดตั้งและรัน) รายละเอียดทุกการทดลอง ตารางผลเต็ม และประวัติการแก้ อยู่ใน [docs/README_full.md](docs/README_full.md)
 
 ## สารบัญ
 
 1. [รถทำอะไรได้บ้าง](#1-รถทำอะไรได้บ้าง)
-2. [ติดตั้งและรัน](#2-ติดตั้งและรัน)
-3. [ระบบทำงานยังไง ทีละขั้น](#3-ระบบทำงานยังไง-ทีละขั้น)
-4. [สมการ ตัวแปร และค่าที่จูน](#4-สมการ-ตัวแปร-และค่าที่จูน)
-5. [สรุป: จูนอะไรไปบ้าง](#5-สรุป-จูนอะไรไปบ้าง)
+2. [ระบบทำงานยังไง ทีละขั้น](#2-ระบบทำงานยังไง-ทีละขั้น)
+3. [สมการ ตัวแปร และค่าที่จูน](#3-สมการ-ตัวแปร-และค่าที่จูน)
+4. [สรุป: จูนอะไรไปบ้าง](#4-สรุป-จูนอะไรไปบ้าง)
+5. [ROS 2 Architecture: node, topic, service และ TF](#5-ros-2-architecture-node-topic-service-และ-tf)
 6. [ผลการทดสอบ (สรุป)](#6-ผลการทดสอบ-สรุป)
-7. [System Architecture](#7-system-architecture)
-8. [โครงสร้าง repository](#8-โครงสร้าง-repository)
-9. [ข้อจำกัดที่รู้แล้ว](#9-ข้อจำกัดที่รู้แล้ว)
+7. [ข้อจำกัดที่รู้แล้ว](#7-ข้อจำกัดที่รู้แล้ว)
+8. [ติดตั้งและรัน](#8-ติดตั้งและรัน)
+9. [โครงสร้าง repository](#9-โครงสร้าง-repository)
 10. [ผู้จัดทำและที่มา](#10-ผู้จัดทำและที่มา)
 
 ---
@@ -52,73 +52,7 @@ README นี้เรียงจาก "ทำอะไร" → "รันย�
 
 ---
 
-## 2. ติดตั้งและรัน
-
-ทดสอบกับ **Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Python 3.12**
-
-### 2.1 ติดตั้ง
-
-```bash
-sudo apt update
-sudo apt install -y \
-  ros-jazzy-ros-gz ros-jazzy-xacro \
-  ros-jazzy-robot-state-publisher ros-jazzy-rviz2 \
-  ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-gz-ros2-control \
-  ros-jazzy-robot-localization \
-  python3-numpy python3-scipy
-pip3 install --break-system-packages osqp    # ใช้เฉพาะ follower:=mpc
-```
-
-ใช้ numpy จาก apt (1.x) เพราะ numpy 2.x ใช้กับ ROS 2 Jazzy ไม่ได้ `robot-localization` ใช้เฉพาะ `localization:=ekf` ส่วน ros2_control ใช้เฉพาะ `drive:=ros2_control`
-
-### 2.2 Build
-
-```bash
-git clone git@github.com:babyshark42/follow-me-robot.git
-cd follow-me-robot
-source /opt/ros/jazzy/setup.bash
-colcon build --base-paths packages --symlink-install
-source install/setup.bash
-```
-
-ทุก terminal ใหม่ต้อง `source /opt/ros/jazzy/setup.bash` และ `source install/setup.bash` ก่อน
-
-### 2.3 เปิดระบบ
-
-```bash
-# terminal 1: Gazebo + ทุก node + RViz (รอ ~12 s จนขึ้น READY รถเริ่มที่ IDLE)
-ros2 launch smart_cart_behaviour start_all.launch.py
-
-# terminal 2: คีย์บอร์ดบังคับผู้ใช้ + ปุ่มรีโมต
-ros2 run smart_cart_behaviour teleop_person_node
-```
-
-| ปุ่ม | ทำอะไร |
-|---|---|
-| `W` `S` `A` `D` / `SPACE` | ผู้ใช้เดินหน้า ถอย หมุนซ้าย หมุนขวา / หยุด |
-| `+` `-` `R` | เพิ่ม ลด รีเซ็ตความเร็วผู้ใช้ |
-| `1` `2` `3` `4` | **STOP**, **FOLLOW**, **IDLE**, **SUMMON** |
-
-ขับรถเอง: `ros2 run smart_cart_behaviour cart_teleop_node` (เข้า MANUAL ให้เอง) · สั่งโหมดจาก terminal: `ros2 service call /nav/set_mode smart_cart_interfaces/srv/SetMode "{mode: FOLLOW}"`
-
-### 2.4 Launch argument ที่ใช้บ่อย
-
-| Argument | ค่าเริ่มต้น | ตัวเลือก |
-|---|---|---|
-| `follower` | `breadcrumb` | `breadcrumb` (P-control) · `lqr` · `mpc` · `direct` (วิ่งตรงเข้าหาผู้ใช้ ไว้เทียบ) |
-| `localization` | `wheel` | `wheel` (นับรอบล้อ) · `ekf` (wheel + IMU) |
-| `drive` | `gz` | `gz` (plugin DiffDrive) · `ros2_control` |
-| `sensor_layout` | `basket` | `basket` (LiDAR ในตะกร้า) · `bumper` (LiDAR ที่กันชน + ultrasonic หลัง) |
-| `gui` / `random_people` | `true` / `true` | `false` = headless / ไม่มีคนเดินสุ่ม |
-| `nlos` | `0.0` | ระยะ UWB ที่ยาวขึ้น (m) เมื่อชั้นวางบัง |
-| `person_filter` | `rw` | `rw` (random walk) · `cv` (constant velocity, ทดลอง) |
-| `cart_x/y/yaw`, `person_x/y/yaw` | `-8,0,0` / `-6,0,0` | ตำแหน่ง spawn ในพิกัด world |
-
-**ปรับค่าจูน:** แก้ [`config/follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml) แล้วเปิดใหม่ หรือปรับตอนรัน เช่น `ros2 param set /follow_me_breadcrumb_node caution_speed 0.25`
-
----
-
-## 3. ระบบทำงานยังไง ทีละขั้น
+## 2. ระบบทำงานยังไง ทีละขั้น
 
 ทั้งระบบเป็นวง loop เดียวที่วนทุก **0.05 s (20 Hz)**: วัด → หาตำแหน่งผู้ใช้ → วางรอยทาง → คำนวณคำสั่ง → หลบ → safety → ล้อ → รถขยับ → วัดใหม่
 
@@ -150,15 +84,15 @@ ros2 run smart_cart_behaviour teleop_person_node
 
 | ขั้น | ทำอะไร | ใครทำ | สมการ |
 |---|---|---|---|
-| 0 | รู้ตำแหน่งรถเองจากการนับรอบล้อ (หรือ EKF รวม gyro) | Gazebo DiffDrive / `ekf_filter_node` | [4.1](#41-kinematics-ของรถ), [4.12](#412-imu--ekf) |
-| 1 | UWB ได้ระยะ 4 เส้น → แก้หาตำแหน่งผู้ใช้ในพิกัดรถ | `uwb_simulator_node` → follow node | [4.2](#42-model-ของการวัด-uwb), [4.3](#43-trilateration) |
-| 2 | แปลงเข้าพิกัด `odom` แล้วกรอง noise ด้วย Kalman | follow node (`person_filter.py`) | [4.4](#44-kalman-filter) |
-| 3 | กรองจุด LiDAR: ตัดจุดที่โดนตัวรถ **ตัดจุดรอบตัวผู้ใช้** แยกคนกับชั้นวาง | follow node | [4.5](#45-กรอง-lidar-และแยกคนกับชั้นวาง) |
-| 4–5 | เก็บรอยทางเป็น crumb แล้วเล็งจุดบนรอยทางข้างหน้า 0.8 m ด้วย P-control | follow node | [4.6](#46-breadcrumb--p-control) |
-| 6 | มีของข้างหน้า: ชะลอ → หยุดรอ 2 s → หมุนหลบ | follow node | [4.7](#47-หลบสิ่งกีดขวาง) |
-| 7 | ลดความเร็วตามระยะของที่ใกล้สุดจาก LiDAR + ultrasonic | `obstacle_stop_node` | [4.8](#48-safety-layer) |
-| — | ทางเลือกแทนขั้น 5: LQR หรือ MPC | `follow_me_lqr_node` / `follow_me_mpc_node` | [4.9](#49-lqr-ทางเลือก), [4.10](#410-mpc-ทางเลือก) |
-| — | โหมด SUMMON: วิ่งตรงหาผู้ใช้ ชนชั้นวางแล้วเลียบขอบ (Bug) | `summon_node` | [4.11](#411-summon-bug-algorithm) |
+| 0 | รู้ตำแหน่งรถเองจากการนับรอบล้อ (หรือ EKF รวม gyro) | Gazebo DiffDrive / `ekf_filter_node` | [3.1](#31-kinematics-ของรถ), [3.12](#312-imu--ekf) |
+| 1 | UWB ได้ระยะ 4 เส้น → แก้หาตำแหน่งผู้ใช้ในพิกัดรถ | `uwb_simulator_node` → follow node | [3.2](#32-model-ของการวัด-uwb), [3.3](#33-trilateration) |
+| 2 | แปลงเข้าพิกัด `odom` แล้วกรอง noise ด้วย Kalman | follow node (`person_filter.py`) | [3.4](#34-kalman-filter) |
+| 3 | กรองจุด LiDAR: ตัดจุดที่โดนตัวรถ **ตัดจุดรอบตัวผู้ใช้** แยกคนกับชั้นวาง | follow node | [3.5](#35-กรอง-lidar-และแยกคนกับชั้นวาง) |
+| 4–5 | เก็บรอยทางเป็น crumb แล้วเล็งจุดบนรอยทางข้างหน้า 0.8 m ด้วย P-control | follow node | [3.6](#36-breadcrumb--p-control) |
+| 6 | มีของข้างหน้า: ชะลอ → หยุดรอ 2 s → หมุนหลบ | follow node | [3.7](#37-หลบสิ่งกีดขวาง) |
+| 7 | ลดความเร็วตามระยะของที่ใกล้สุดจาก LiDAR + ultrasonic | `obstacle_stop_node` | [3.8](#38-safety-layer) |
+| — | ทางเลือกแทนขั้น 5: LQR หรือ MPC | `follow_me_lqr_node` / `follow_me_mpc_node` | [3.9](#39-lqr-ทางเลือก), [3.10](#310-mpc-ทางเลือก) |
+| — | โหมด SUMMON: วิ่งตรงหาผู้ใช้ ชนชั้นวางแล้วเลียบขอบ (Bug) | `summon_node` | [3.11](#311-summon-bug-algorithm) |
 
 **ทำไมไม่มีแผนที่:** รถไม่รู้ล่วงหน้าว่าชั้นวางอยู่ไหน แต่ใช้ทางที่ผู้ใช้เพิ่งเดินผ่านเป็นเส้นทาง เพราะทางที่คนเดินผ่านได้ รถที่ตามห่าง 1–2 m ก็มักผ่านได้ ถ้าวิ่งตรงเข้าหาผู้ใช้ รถจะตัดมุมชนหัวชั้นวาง (ผลในข้อ 6) ส่วนของที่ไม่อยู่บนรอยทาง เช่น คนเดินตัดหน้า ใช้ LiDAR ตัดสินทุกรอบ
 
@@ -168,13 +102,13 @@ ros2 run smart_cart_behaviour teleop_person_node
 
 ---
 
-## 4. สมการ ตัวแปร และค่าที่จูน
+## 3. สมการ ตัวแปร และค่าที่จูน
 
 แต่ละข้อมี: สมการ → ตารางตัวแปร (ค่าจริงจากโค้ด, ชื่อในโค้ด) → **จูนอะไรไปบ้าง** ช่อง "ที่มา" บอกว่าค่ามาจากไหน: **sensor** = สเปก/การจำลองเซนเซอร์, **design** = เรขาคณิตของรถหรือหลักการ, **tuning** = จูนจากการทดลอง, **safety** = ค่าเผื่อความปลอดภัย
 
 ค่าตัวพิมพ์เล็ก (`kp_linear`, `w_dw`, ...) เป็น ROS parameter ใน [`follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml) หรือ `SUMMON_TUNING` ส่วนตัวพิมพ์ใหญ่ (`PERSON_Q`, `CRUMB_SPACING_M`, ...) เป็นค่าคงที่ในไฟล์ .py
 
-### 4.1 Kinematics ของรถ
+### 3.1 Kinematics ของรถ
 
 รถเป็น differential drive ขับด้วยล้อหน้า 2 ล้อ ล้อหลังเป็น caster controller ใช้แค่ kinematic model ส่วนแรงให้ Gazebo จำลอง
 
@@ -199,7 +133,7 @@ ros2 run smart_cart_behaviour teleop_person_node
 |---|---|---|
 | แรงเสียดทานล้อ | μ1 = 0.5, μ2 = 0.05 ไม่บอกทิศ → ล้อขับ μ = 1.0, ล้อหลัง μ = 0.02 ทุกทิศ | หมุนอยู่กับที่ได้ 0.66 → 1.23 rad/s (สั่ง 1.2) · ไถลข้างตอนเลี้ยว 0.21 → 0.022 m/s · เดิม odom คลาด 4.5 m ใน 17 s |
 
-### 4.2 Model ของการวัด UWB
+### 3.2 Model ของการวัด UWB
 
 `uwb_simulator_node` จำลองระยะจาก anchor แต่ละตัวถึง tag ที่ 20 Hz
 
@@ -218,7 +152,7 @@ d_i = ‖p − a_i‖ + 0.02 + n_i ,     n_i ~ N(0, 0.08²)     i = 0..3
 
 **ตัวอย่าง:** ผู้ใช้ที่ p = (2.0, 0.5) m ระยะจริงถึง a0 = 1.702 m ถ้าสุ่ม n_0 = −0.05 จะส่ง 1.702 + 0.02 − 0.05 = 1.672 m
 
-### 4.3 Trilateration
+### 3.3 Trilateration
 
 เอาสมการวงกลมของ anchor 0 ไปลบกับ anchor 1–3 ได้สมการเชิงเส้น 3 สมการ (ตัวแปร 2 ตัว) แล้วแก้ด้วย least squares
 
@@ -242,7 +176,7 @@ A·p = b   →   p = (AᵀA)⁻¹Aᵀb
 
 **ไม่มีค่าที่จูน** ในข้อนี้ (เป็นเรขาคณิตล้วน) ที่เลือกคือวาง anchor 4 มุมให้ห่างกันมากที่สุด ระบบสมการจึงมี condition ดี
 
-### 4.4 Kalman filter
+### 3.4 Kalman filter
 
 กรองตำแหน่งผู้ใช้ 2 มิติในพิกัด `odom` model แบบ random walk (คาดว่าผู้ใช้อยู่ที่เดิม บวก noise) กรอง**ครั้งเดียวต่อค่า UWB ใหม่** (ดูจาก `header.stamp`)
 
@@ -277,7 +211,7 @@ update:  K  = P⁻ (P⁻ + R)⁻¹
 | model (ทดลอง) | `rw` → `cv` (มีความเร็วใน state) | ตามหลังลด 0.23 → 0.08 m แต่ขอบรถเข้าใกล้ผู้ใช้ 0.35–0.41 m (เดิม 0.54–0.65) **ยังไม่ใช้เป็นค่าเริ่มต้น** |
 | รีเซ็ตเมื่อ UWB กลับมา (ทดลอง) | ไหลไปหาค่าใหม่ → กระโดดไปค่าใหม่ทันที | แย่ลง ตามทัน 0/4 **ไม่ใช้** |
 
-### 4.5 กรอง LiDAR และแยกคนกับชั้นวาง
+### 3.5 กรอง LiDAR และแยกคนกับชั้นวาง
 
 ก่อนใช้จุด LiDAR มี 3 ขั้น
 
@@ -307,7 +241,7 @@ update:  K  = P⁻ (P⁻ + R)⁻¹
 | ตัดจุดตัวรถ | ไม่ตัด → ตัดกรอบตัวรถ | เดิมข้างรถอ่านได้ ~0.20 m ตลอด ทิศหลบเลยแทบสุ่ม |
 | ขอบถูกบัง (`OCCLUDER_M`) | นับทุกกลุ่ม → ไม่นับกลุ่มที่ขอบถูกของใกล้กว่าบัง | ชั้นวางถูกนับเป็นคนลด **26 → 4–5 ครั้งต่อรอบ** |
 
-### 4.6 Breadcrumb + P-control
+### 3.6 Breadcrumb + P-control
 
 **เก็บรอยทาง:** วาง crumb ที่ p̂ ทุกครั้งที่ผู้ใช้ห่างจาก 5 crumb ล่าสุดเกิน 0.4 m · crumb ที่รถเข้าใกล้กว่า 0.35 m หรือเลยไปแล้วถูกลบ · เส้นทาง = รถ → crumb ที่เหลือ → ผู้ใช้ ยาว `L`
 
@@ -360,7 +294,7 @@ v ≤ √(2·0.5·(d − 1.1))                            เบรกทัน�
 - `√(2a(d − 1.1))` — หลังเลี้ยวโค้ง L อาจยาวกว่าระยะตรงมาก พจน์นี้กันไม่ให้วิ่งเร็วเข้าหาผู้ใช้
 - hysteresis 1.2 / 1.6 m — กันรถกระตุกหยุด-ออกตัวเพราะ noise
 
-**จูนอะไรไปบ้าง:** gain P (`kp_linear` 0.6, `kp_heading` 1.5, `lookahead` 0.8) เลือกด้วยมือให้ตามคนเดิน 0.6 m/s ทันโดยไม่ชน speed limit ตลอดเวลา แล้วทดสอบใน Gazebo **ไม่ได้ optimize** แต่ใช้ LQR ตรวจทีหลัง ([4.9](#49-lqr-ทางเลือก)) ว่าใกล้ค่าที่เหมาะสุด สิ่งที่เปลี่ยนจริงคือโครงสร้างของ controller:
+**จูนอะไรไปบ้าง:** gain P (`kp_linear` 0.6, `kp_heading` 1.5, `lookahead` 0.8) เลือกด้วยมือให้ตามคนเดิน 0.6 m/s ทันโดยไม่ชน speed limit ตลอดเวลา แล้วทดสอบใน Gazebo **ไม่ได้ optimize** แต่ใช้ LQR ตรวจทีหลัง ([3.9](#39-lqr-ทางเลือก)) ว่าใกล้ค่าที่เหมาะสุด สิ่งที่เปลี่ยนจริงคือโครงสร้างของ controller:
 
 | สิ่งที่เปลี่ยน | เดิม → ใหม่ | ผล |
 |---|---|---|
@@ -368,12 +302,12 @@ v ≤ √(2·0.5·(d − 1.1))                            เบรกทัน�
 | ความเร็ว | `min(0.8, 0.6(d−1))` อย่างเดียว → + จำกัดตาม curvature + ระยะเบรก | ไม่พุ่งเข้าหาผู้ใช้หลังโค้ง |
 | ทิศ | วิ่งหน้าแม้ผู้ใช้อยู่ข้างหลัง → คูณ `max(0, cos α)` | ไม่วิ่งหนีผู้ใช้ |
 
-### 4.7 หลบสิ่งกีดขวาง
+### 3.7 หลบสิ่งกีดขวาง
 
 ใช้ `r_front` จาก 4.5 ผสมคำสั่งจาก 4.6 กับการหลบ
 
 ```
-r_front ≥ 1.0 m:          ขับตาม 4.6
+r_front ≥ 1.0 m:          ขับตาม 3.6
 0.6 ≤ r_front < 1.0 m:    λ = 1 − (r_front − 0.6)/0.4
                           v' = (1 − λ)·v  (ไม่ต่ำกว่า 0.1 m/s ถ้า v เองเกิน)      ω' = (1 − λ)·ω + 1.8·λ·s
 r_front < 0.6 m:          หยุดรอ 2 s → ยังขวาง: หมุนไปฝั่งรอยทาง (≥ 0.3 s, ≤ 90° ต่อครั้ง)
@@ -399,7 +333,7 @@ r_front < 0.6 m:          หยุดรอ 2 s → ยังขวาง: ห�
 | — | คนข้างรถใกล้กว่านี้ → ≤ 0.3 m/s | 0.30 m | `SIDE_PERSON_SLOW_M` | safety |
 | — | ขอบรถรวมล้อ, เขตข้างที่ตรวจ | 0.29 m, x 0–0.70 m | `CART_HALF_Y_M`, `SIDE_X_RANGE_M` | design |
 
-**ตัวอย่าง:** r_front = 0.8 m → λ = 0.5 ถ้า 4.6 สั่ง v = 0.74, ω = 0.57 และรอยทางไปซ้าย → v' = 0.37 m/s, ω' = 0.29 + 0.90 = 1.19 rad/s
+**ตัวอย่าง:** r_front = 0.8 m → λ = 0.5 ถ้า 3.6 สั่ง v = 0.74, ω = 0.57 และรอยทางไปซ้าย → v' = 0.37 m/s, ω' = 0.29 + 0.90 = 1.19 rad/s
 
 **จูนอะไรไปบ้าง**
 
@@ -414,7 +348,7 @@ r_front < 0.6 m:          หยุดรอ 2 s → ยังขวาง: ห�
 
 ผลหลังจูนชุดนี้: ทดสอบซ้ำ 8 รอบ ไม่ชนทุกรอบ
 
-### 4.8 Safety layer
+### 3.8 Safety layer
 
 `obstacle_stop_node` อยู่ระหว่าง `/cmd_vel_raw` กับ `/cmd_vel` **ลดความเร็วได้อย่างเดียว ไม่เลี้ยวเอง** ใช้ระยะที่ใกล้ที่สุด `r` จาก LiDAR (หน้า ±45°) และ ultrasonic
 
@@ -447,7 +381,7 @@ k(r) = 1.0   ถ้า r ≥ 1.50 m
 | ตรวจเมื่อไร | เฉพาะตอนมีคำสั่งใหม่ → **ซ้ำทุก 0.05 s** | กดเดินหน้าครั้งเดียว รถเคยวิ่งชนผู้ใช้ |
 | นาฬิกา | `time.monotonic()` → นาฬิกาของ node (sim time) | timeout ไม่เพี้ยนเมื่อ Gazebo ช้า |
 
-### 4.9 LQR (ทางเลือก)
+### 3.9 LQR (ทางเลือก)
 
 `follower:=lqr` ใช้ LQR ทั้ง**ตรวจว่า gain ของ P มาจากไหน** และลองขับจริง
 
@@ -499,7 +433,7 @@ K_lat แทบเท่ากัน ส่วน K_head ของ LQR โตต
 
 ใน Gazebo (q_lat 4, q_head 0.25, r 1) ตามทัน `tight` 3/3 ไม่แตะ แต่ชิดชั้นวางกว่า P (0.11–0.19 vs 0.20–0.23 m) เพราะ LQR วัด error ที่จุดใกล้สุดของรอยทาง ไม่ได้มองข้างหน้าแบบ carrot **จึงยังใช้ P เป็นค่าเริ่มต้น**
 
-### 4.10 MPC (ทางเลือก)
+### 3.10 MPC (ทางเลือก)
 
 `follower:=mpc` วางแผน `v, ω` ล่วงหน้า 2 s เป็น QP (OSQP) ใช้แค่คำสั่งแรก ทำใหม่ทุก 0.05 s ทุกอย่างอื่นเหมือน breadcrumb
 
@@ -538,7 +472,7 @@ Constraint:  0 ≤ v[k] ≤ v_limit[k]       |ω[k]| ≤ 1.2
 
 เวลาแก้ QP: median 1.4 ms สูงสุด ~19 ms (loop มี 50 ms) ผลใน Gazebo ตามทันทุกฉากเท่า P แต่ฉาก `tight` แตะชั้นวาง 1 ใน 3 รอบ **จึงยังใช้ P เป็นค่าเริ่มต้น**
 
-### 4.11 SUMMON (Bug algorithm)
+### 3.11 SUMMON (Bug algorithm)
 
 ไม่มีรอยทางและไม่มีแผนที่ รู้แค่ทิศไปผู้ใช้ (UWB) กับ LiDAR จึงใช้ Bug algorithm: วิ่งตรงไปหาผู้ใช้ ชนชั้นวางแล้วเดินเลียบขอบจนออกได้ แล้ววิ่งตรงต่อ
 
@@ -592,7 +526,7 @@ v = wall_speed·max(0, cos heading)
 
 <p align="center"><img src="docs/media/summon_other_aisle.png" width="620" alt="Summon from the other aisle"></p>
 
-### 4.12 IMU + EKF
+### 3.12 IMU + EKF
 
 `localization:=ekf` ใช้ `robot_localization` รวม**ความเร็ว**จาก wheel odom (`vx, vy, ωz`) กับ gyro ของ IMU (`ωz`) ส่ง TF `odom → base_link` แทน DiffDrive
 
@@ -626,35 +560,153 @@ lever arm:    vy = −0.25·ω      (จุดที่ไม่ไถลคื�
 | gz, μ = 0.3 (พื้นลื่น) | 3.81 m / 90.9° | **0.14 m / 2.0°** |
 | ros2_control, μ = 1.0 | 0.56 m / 116.5° | **0.37 m / 0.4°** |
 
+### 3.13 เกณฑ์ที่ใช้เลือก P แทน LQR และ MPC
+
+เทียบ 3 แบบใน Gazebo ฉากเดียวกัน ([`compare_followers.py`](scripts/experiments/compare_followers.py)) วัดจาก ground truth ใช้ 4 เกณฑ์ เรียงตามความสำคัญ
+
+1. **ตามทัน** — หยุดห่างผู้ใช้ไม่เกิน 1.6 m ตอนจบฉาก
+2. **ไม่แตะชั้นวาง** — ระยะขอบรถถึงชั้นวางที่ใกล้สุด (ยิ่งมากยิ่งดี) และจำนวนรอบที่แตะ
+3. **สม่ำเสมอ** — ผลเหมือนกันทุกรอบหรือไม่ (รถที่ตามคนต้องไม่ "บางรอบชน")
+4. **เลี้ยวนุ่ม** — \|dω/dt\| (rad/s²) ยิ่งน้อยยิ่งนุ่ม (ใช้ตอนจูนแบบ offline)
+
+| ฉาก (Gazebo) | ตามทัน P · LQR · MPC | ใกล้ชั้นวางสุด P | LQR | MPC |
+|---|---|---|---|---|
+| `uturn` | 3/3 · 1/1 · 1/1 | 0.14, 0.30, 0.33 m | 0.30 m | 0.23 m |
+| `tight` (มุมแคบหัวชั้นวาง) | 2/2 · 3/3 · 3/3 | 0.20, 0.23 m | 0.15, 0.19, 0.11 m | 0.29, 0.20, **0.01 m (แตะ 0.9 s)** |
+| `crossing`, UWB หาย 3 s, NLOS, `walkback` | P = MPC ตามทันทุกฉาก | 0.23–0.54 m | — | 0.20–0.72 m |
+
+| เกณฑ์ (offline ฉาก `tight`) | P | LQR (q_head 0.25) | MPC |
+|---|---|---|---|
+| \|dω/dt\| (rad/s²) | **0.25** | 0.53–0.92 | 0.37 |
+
+**ผลตัดสิน:** ทั้ง 3 แบบตามทันเท่ากัน (เกณฑ์ 1 เสมอ) จึงตัดสินที่เกณฑ์ 2–3 ในฉากที่ยากที่สุด (`tight`)
+- **P** ไม่แตะเลย ห่างชั้นวาง 0.20–0.23 m ทุกรอบ และเลี้ยวนุ่มที่สุด
+- **LQR** ไม่แตะ แต่ชิดกว่า P ทุกรอบ (0.11–0.19 m) เพราะวัด error ที่จุดใกล้สุดของรอยทาง รับ noise ของ crumb เข้าไปตรง ๆ จึงเลี้ยวแรงกว่า 2–4 เท่า
+- **MPC** ดีที่สุดในบางรอบ (0.29 m) แต่**แตะชั้นวาง 1 ใน 3 รอบ** ไม่สม่ำเสมอ สาเหตุ: model เชิงเส้น (sin e ≈ e) ใช้ไม่ได้ที่มุมหัก, safety layer ลด ω โดยที่ MPC ไม่รู้, และจังหวะส่งต่อ P ↔ MPC
+
+ค่าเริ่มต้นจึงเป็น P และเก็บ LQR, MPC ไว้เป็นตัวเลือกพร้อมผลเทียบ **ข้อควรระวัง:** แต่ละฉากรันแค่ 1–3 รอบ ตัวเลขบอกแนวโน้มได้ แต่ยังไม่พอจะสรุปความต่างเล็ก ๆ อย่างมีนัยสำคัญทางสถิติ
+
 ---
 
-## 5. สรุป: จูนอะไรไปบ้าง
+## 4. สรุป: จูนอะไรไปบ้าง
 
-รวมทุกค่าที่เปลี่ยนจากค่าแรก พร้อมผลที่วัดได้ (รายละเอียดอยู่ในข้อ 4)
+รวมทุกค่าที่เปลี่ยนจากค่าแรก พร้อมผลที่วัดได้ (รายละเอียดอยู่ในข้อ 3)
 
 | ส่วน | ค่า | เดิม → ใหม่ | ผลที่วัดได้ | ข้อ |
 |---|---|---|---|---|
-| ล้อ | μ ล้อขับ / ล้อหลัง | 0.5 / 0.05 (ไม่บอกทิศ) → 1.0 / 0.02 | หมุนได้จริง 0.66 → 1.23 rad/s | [4.1](#41-kinematics-ของรถ) |
-| Kalman | พิกัด + `PERSON_Q` | รถ, 0.05 → odom, **0.005** | error 0.30 → 0.17 m rms | [4.4](#44-kalman-filter) |
-| Kalman | model | `rw` → ลอง `cv` | ตามหลัง 0.23 → 0.08 m แต่ชิดผู้ใช้ขึ้น (ไม่ใช้) | [4.4](#44-kalman-filter) |
-| LiDAR | `OCCLUDER_M` | ไม่มี → 0.15 m | ชั้นวางนับเป็นคน 26 → 4–5 ครั้ง/รอบ | [4.5](#45-กรอง-lidar-และแยกคนกับชั้นวาง) |
-| Follow | controller | direct → breadcrumb (`lookahead` 0.8, `kp_heading` 1.5) | `tight`: ชน 1.1 s → ห่าง ≥ 0.28 m | [4.6](#46-breadcrumb--p-control) |
-| หลบ | `crawl_speed` | 0 → 0.1 m/s | ไม่หมุนค้างในเขตชะลอ | [4.7](#47-หลบสิ่งกีดขวาง) |
-| หลบ | `block_wait` | 0 → 2.0 s | ไม่เหวี่ยงมุมรถเข้าหาคน | [4.7](#47-หลบสิ่งกีดขวาง) |
-| หลบ | `AVOID_MIN_SEC` | เช็คทุก 1 s → 0.3 s | ไม่หมุนเลยช่องโล่ง | [4.7](#47-หลบสิ่งกีดขวาง) |
-| หลบ | `AVOID_MAX_TURN_RAD` | ไม่จำกัด → 90° | ไม่หลุดรอยทาง | [4.7](#47-หลบสิ่งกีดขวาง) |
-| Safety | ตรวจคำสั่ง | ตอนมีคำสั่งใหม่ → ทุก 0.05 s | ไม่วิ่งชนผู้ใช้จากคำสั่งค้าง | [4.8](#48-safety-layer) |
-| LQR | `lqr_q_head` | 1.0 → **0.25** | `tight` offline 2/7 → 3/3 | [4.9](#49-lqr-ทางเลือก) |
-| MPC | `w_dw` | 0.3 → **20** | \|dω/dt\| 0.8–0.9 → 0.24–0.31 rad/s² | [4.10](#410-mpc-ทางเลือก) |
-| MPC / LQR | `mpc_max_heading`, `lqr_max_heading` | ไม่มี → 0.5 rad | ไม่เลี้ยวผิดทางที่หัวชั้นวาง | [4.10](#410-mpc-ทางเลือก) |
-| SUMMON | `WALL_TRACK_M` | ไม่มี → 0.5 m | `other_aisle` 120.9 → 56.4 s | [4.11](#411-summon-bug-algorithm) |
-| SUMMON | `choose_side` | ฝั่งผู้ใช้ → TangentBug | `far` (EKF) 116.3 → 27.7 s | [4.11](#411-summon-bug-algorithm) |
-| SUMMON | `OTHER_KEEP_M`, `PIVOT_X` | ไม่มี → 0.25 m | ท้ายรถไม่เฉี่ยว (เดิม 0.04 m) | [4.11](#411-summon-bug-algorithm) |
-| EKF | `wheel_wz_sd`, `wheel_slip_gain` | — → 0.15 rad/s, 0.3 | error 1.82 m → 0.02 m | [4.12](#412-imu--ekf) |
+| ล้อ | μ ล้อขับ / ล้อหลัง | 0.5 / 0.05 (ไม่บอกทิศ) → 1.0 / 0.02 | หมุนได้จริง 0.66 → 1.23 rad/s | [3.1](#31-kinematics-ของรถ) |
+| Kalman | พิกัด + `PERSON_Q` | รถ, 0.05 → odom, **0.005** | error 0.30 → 0.17 m rms | [3.4](#34-kalman-filter) |
+| Kalman | model | `rw` → ลอง `cv` | ตามหลัง 0.23 → 0.08 m แต่ชิดผู้ใช้ขึ้น (ไม่ใช้) | [3.4](#34-kalman-filter) |
+| LiDAR | `OCCLUDER_M` | ไม่มี → 0.15 m | ชั้นวางนับเป็นคน 26 → 4–5 ครั้ง/รอบ | [3.5](#35-กรอง-lidar-และแยกคนกับชั้นวาง) |
+| Follow | controller | direct → breadcrumb (`lookahead` 0.8, `kp_heading` 1.5) | `tight`: ชน 1.1 s → ห่าง ≥ 0.28 m | [3.6](#36-breadcrumb--p-control) |
+| หลบ | `crawl_speed` | 0 → 0.1 m/s | ไม่หมุนค้างในเขตชะลอ | [3.7](#37-หลบสิ่งกีดขวาง) |
+| หลบ | `block_wait` | 0 → 2.0 s | ไม่เหวี่ยงมุมรถเข้าหาคน | [3.7](#37-หลบสิ่งกีดขวาง) |
+| หลบ | `AVOID_MIN_SEC` | เช็คทุก 1 s → 0.3 s | ไม่หมุนเลยช่องโล่ง | [3.7](#37-หลบสิ่งกีดขวาง) |
+| หลบ | `AVOID_MAX_TURN_RAD` | ไม่จำกัด → 90° | ไม่หลุดรอยทาง | [3.7](#37-หลบสิ่งกีดขวาง) |
+| Safety | ตรวจคำสั่ง | ตอนมีคำสั่งใหม่ → ทุก 0.05 s | ไม่วิ่งชนผู้ใช้จากคำสั่งค้าง | [3.8](#38-safety-layer) |
+| LQR | `lqr_q_head` | 1.0 → **0.25** | `tight` offline 2/7 → 3/3 | [3.9](#39-lqr-ทางเลือก) |
+| MPC | `w_dw` | 0.3 → **20** | \|dω/dt\| 0.8–0.9 → 0.24–0.31 rad/s² | [3.10](#310-mpc-ทางเลือก) |
+| MPC / LQR | `mpc_max_heading`, `lqr_max_heading` | ไม่มี → 0.5 rad | ไม่เลี้ยวผิดทางที่หัวชั้นวาง | [3.10](#310-mpc-ทางเลือก) |
+| SUMMON | `WALL_TRACK_M` | ไม่มี → 0.5 m | `other_aisle` 120.9 → 56.4 s | [3.11](#311-summon-bug-algorithm) |
+| SUMMON | `choose_side` | ฝั่งผู้ใช้ → TangentBug | `far` (EKF) 116.3 → 27.7 s | [3.11](#311-summon-bug-algorithm) |
+| SUMMON | `OTHER_KEEP_M`, `PIVOT_X` | ไม่มี → 0.25 m | ท้ายรถไม่เฉี่ยว (เดิม 0.04 m) | [3.11](#311-summon-bug-algorithm) |
+| EKF | `wheel_wz_sd`, `wheel_slip_gain` | — → 0.15 rad/s, 0.3 | error 1.82 m → 0.02 m | [3.12](#312-imu--ekf) |
 
 **ค่าที่ตั้งครั้งเดียวแล้วไม่ได้เปลี่ยน** (เลือกจากหลักการแล้วทดสอบใน Gazebo ผ่าน): `kp_linear` 0.6, `kp_heading` 1.5, `follow_dist` 1.0, `close_enter/exit` 1.2/1.6, `curve_rate` 0.8, `stop_decel` 0.5, `CRUMB_SPACING_M` 0.4, `obstacle_slow/stop_dist` 1.0/0.6, `AVOID_ANG_GAIN` 1.8, `caution_speed` 0.3, weight อื่นของ MPC และค่าใน `SUMMON_TUNING` ทั้งหมด
 
-ตารางตัวแปรครบทุกตัว (รวมค่าคงที่ที่ไม่ได้จูน) อยู่ในข้อ 4 แต่ละหัวข้อ
+ตารางตัวแปรครบทุกตัว (รวมค่าคงที่ที่ไม่ได้จูน) อยู่ในข้อ 3 แต่ละหัวข้อ
+
+---
+
+## 5. ROS 2 Architecture: node, topic, service และ TF
+
+<p align="center"><a href="Presentation/Smart_Cart_Architecture_A4.pdf"><img src="docs/media/architecture.png" width="900" alt="ROS 2 System Architecture"></a></p>
+
+*เส้นเขียว = topic จากผู้ส่ง (จุด) ไปผู้รับ (หัวลูกศร) · เส้นประน้ำเงิน = service · กล่องเส้นทึบ = node ที่เขียนเอง · กล่องเส้นประ = node สำเร็จรูปหรือใช้ทดสอบ · กล่องพื้นเทา = มีเฉพาะใน sim (แก้ผังได้ใน [ROS2 Diagrammer](https://pboon09.github.io/ros2_diagrammer/) ด้วย [`architecture.rosdiag.json`](docs/architecture/architecture.rosdiag.json))*
+
+### 5.1 Data flow ผ่าน topic (FOLLOW)
+
+```
+Gazebo ──/person/ground_truth──► uwb_simulator_node ──/uwb/distances (UwbRanges, 20 Hz)──┐
+Gazebo ──/scan (LaserScan, 10 Hz)────────────────────────────────────────────────────────┤
+Gazebo ──/tf  odom → base_link (หรือ ekf_filter_node)────────────────────────────────────┤
+navigation_node ──/nav/current_mode (String, 2 Hz, heartbeat)───────────────────────────┤
+                                                                                        ▼
+                                             follow_me_breadcrumb_node  (ขั้น 1–6 ในข้อ 2)
+                                                       │ /cmd_vel_raw (Twist, 20 Hz)
+Gazebo ──/scan, /ultrasonic/left|right──►  obstacle_stop_node  (ขั้น 7)
+                                                       │ /cmd_vel (Twist)
+                                                       ▼
+                                             Gazebo DiffDrive ──► ล้อ
+```
+
+ทุกโหมดส่งคำสั่งเข้า `/cmd_vel_raw` (follow node, `summon_node`, `cart_teleop_node`, `navigation_node` ตอน IDLE/STOP) แล้วผ่าน `obstacle_stop_node` เสมอ ไม่มีใครส่ง `/cmd_vel` ตรง
+
+### 5.2 Nodes
+
+| Node | Package | หน้าที่ | ทฤษฎีในข้อ |
+|---|---|---|---|
+| `uwb_simulator_node` | navigation | จำลองระยะ UWB 4 เส้น 20 Hz | 3.2 |
+| `follow_me_breadcrumb_node` | behaviour | trilateration + Kalman + รอยทาง + P-control + หลบ (**ค่าเริ่มต้น**) | 3.3–3.7 |
+| `follow_me_lqr_node` / `follow_me_mpc_node` | behaviour | subclass ของ breadcrumb เปลี่ยนเฉพาะการเลี้ยว | 3.9, 3.10 |
+| `follow_me_node` | behaviour | แบบเดิม วิ่งตรงเข้าหาผู้ใช้ (`follower:=direct`) | — |
+| `summon_node` | behaviour | subclass ของ breadcrumb ทำงานเฉพาะโหมด SUMMON | 3.11 |
+| `obstacle_stop_node` | behaviour | safety layer | 3.8 |
+| `navigation_node` | navigation | state machine ของโหมด + watchdog ของ UWB | 2 |
+| `sensor_covariance_node` | navigation | ใส่ covariance + lever arm ให้ wheel odom และ IMU | 3.12 |
+| `ekf_filter_node` | `robot_localization` | EKF รวม wheel + gyro ส่ง TF `odom → base_link` | 3.12 |
+| `teleop_person_node`, `cart_teleop_node`, `random_person_node` ×3 | behaviour | คีย์บอร์ด ปุ่มรีโมต ขับเอง คนเดินสุ่ม | — |
+
+### 5.3 Topics และ services หลัก
+
+| ชื่อ | Type | ผู้ส่ง → ผู้รับ |
+|---|---|---|
+| `/uwb/distances` | `smart_cart_interfaces/UwbRanges` (header + ระยะ 4 ค่า) | uwb_simulator → follow node, summon, navigation |
+| `/scan` | `sensor_msgs/LaserScan` | Gazebo → follow node, safety |
+| `/ultrasonic/left`, `/right` (`/rear_*` แบบ bumper) | `sensor_msgs/LaserScan` | Gazebo → safety |
+| `/cmd_vel_raw` | `geometry_msgs/Twist` | follow node, summon, teleop, navigation → safety |
+| `/cmd_vel` (`/diff_drive_controller/cmd_vel` ถ้า ros2_control) | `Twist` (`TwistStamped`) | safety → ล้อ |
+| `/nav/current_mode` | `std_msgs/String` | navigation → follow node, summon (heartbeat ทุก 0.5 s) |
+| `/nav/status` | `smart_cart_interfaces/NavStatus` | navigation → ผู้ใช้ |
+| `/summon/state` | `std_msgs/String` | summon → ผู้ใช้ (GO, WAIT, WALL_*, DONE, FAILED) |
+| `/odom`, `/imu` → `/odom/wheel`, `/imu/data` → `/odometry/filtered` | `Odometry`, `Imu` | Gazebo → sensor_covariance → EKF (เฉพาะ `ekf`) |
+| `/follow/breadcrumbs` | `visualization_msgs/Marker` | follow node → RViz |
+| **`/nav/set_mode`** (service) | `smart_cart_interfaces/SetMode` | teleop (ปุ่ม 1–4), summon (IDLE เมื่อจบ), cart_teleop (MANUAL) → navigation |
+
+`SetMode.srv`: request `string mode` · response `bool success`, `string message`, `string current_mode` รายการ topic ครบทุกตัวอยู่ใน [docs/README_full.md ข้อ 7](docs/README_full.md#7-system-architecture)
+
+### 5.4 TF และ frames
+
+<p align="center"><img src="docs/media/tf_frames.png" width="760" alt="TF tree and frames"></p>
+
+| Frame | origin | ใครส่ง | ใช้ทำอะไร |
+|---|---|---|---|
+| `world` | กลางร้านใน Gazebo | Gazebo (`/<model>/ground_truth`) | ground truth เท่านั้น (จำลอง UWB, วัดผล) controller ไม่ใช้ |
+| `map` | — | ไม่มี | ไม่ได้ทำ เพราะงานคือตามคน ไม่ใช่ไปจุดหมาย |
+| `odom` | จุดที่รถเกิด | parent ของ `odom → base_link` | รอยทาง (crumb), Kalman ของผู้ใช้, ประวัติ LiDAR |
+| `base_link` | กลางรถ, +x หน้า, +y ซ้าย (REP-103) | DiffDrive / diff_drive_controller / EKF | ตำแหน่งผู้ใช้จาก UWB, คำสั่ง (v, ω), corridor ของ LiDAR |
+| `lidar_link`, ultrasonic, anchor, ล้อ | ตาม URDF | `robot_state_publisher` | `frame_id` ของข้อมูลเซนเซอร์ |
+
+follow node อ่าน `lookup_transform('odom', 'base_link', t)` ได้ `c, ψ` แล้วแปลง `z = c + R(ψ)·p` (ข้อ 3.3) ถ้า TF เก่ากว่า 0.5 s รถหยุด ตำแหน่ง LiDAR บนรถก็อ่านจาก TF (`base_link → lidar_link`) ไม่ได้เขียนตายในโค้ด ย้ายเซนเซอร์ใน URDF แล้วโค้ดยังถูก
+
+### 5.5 หลักการ ROS 2 ที่ใช้และเหตุผล
+
+| หลักการ | ใช้ตรงไหน | ทำไม |
+|---|---|---|
+| Node = 1 หน้าที่ | estimation + control / safety / โหมด / จำลองเซนเซอร์ แยก node | เปลี่ยน follower ได้โดยไม่แตะ safety node หนึ่งล่ม อีกตัวยังหยุดรถได้ |
+| Topic | UWB, LiDAR, คำสั่งความเร็ว, โหมด | stream ต่อเนื่องที่ค่าใหม่ทับค่าเก่า ผู้ส่งไม่ต้องรอผู้รับ |
+| Service | `/nav/set_mode` | เปลี่ยนโหมดต้องรู้ทันทีว่าสำเร็จไหม และปฏิเสธได้ (FOLLOW ตอนไม่มี UWB) topic เดิมหายเงียบถ้าส่งก่อน discovery เสร็จ |
+| Action | ไม่ใช้ | เหมาะกับงานยาวที่มีจุดจบ การตามคนไม่มีจุดจบ |
+| Custom interface | `UwbRanges.msg`, `NavStatus.msg`, `SetMode.srv` | มี `header.stamp` ให้ Kalman กรองครั้งเดียวต่อค่าใหม่ ไม่ต้อง parse String |
+| Executor + timer | callback `/uwb/distances` ทำ trilateration + Kalman · control loop `create_timer(0.05)` | คำสั่งออก 20 Hz คงที่ single-threaded จึงไม่มี race condition |
+| Inheritance ของ node | LQR, MPC, SUMMON สืบทอดจาก breadcrumb | ใช้ Kalman, TF, กรอง LiDAR, watchdog ชุดเดียวกัน เทียบกันได้ยุติธรรม |
+| Parameter (YAML) | `config/follower.yaml` (wildcard `/**`), `SUMMON_TUNING`, `ekf.yaml` | จูนได้โดยไม่ build ใหม่ ปรับตอนรันด้วย `ros2 param set` |
+| URDF + TF2 | `robot_state_publisher`, `odom → base_link` | geometry อยู่ที่เดียว ใช้ทั้ง Gazebo, TF, RViz |
+| `use_sim_time` / `/clock` | ทุก node | timeout ไม่เพี้ยนเมื่อ Gazebo ช้ากว่าเวลาจริง |
+| ros2_control | `gz_ros2_control` → `controller_manager` → `diff_drive_controller` | แยก controller จาก hardware สลับไปบอร์ดจริงได้โดยเปลี่ยนแค่ hardware plugin |
+| Heartbeat / watchdog | `/nav/current_mode` ขาด 1.5 s, UWB หาย 1 s / 5 s, LiDAR เงียบ 0.5 s | node ล่มหรือเซนเซอร์เงียบต้องไม่ทำให้รถค้างคำสั่งเดิม |
+| Layered command | `/cmd_vel_raw` → safety → `/cmd_vel` | ชั้นสุดท้ายลดความเร็วได้อย่างเดียว กันบั๊กใน controller |
+| QoS | default (reliable, keep last 10) | เครื่องเดียว 10–20 Hz ไม่มีปัญหา ถ้าทำรถจริงผ่าน WiFi ควรใช้ `qos_profile_sensor_data` กับเซนเซอร์ |
 
 ---
 
@@ -690,39 +742,89 @@ python3 scripts/experiments/summon_test.py other_aisle --launch localization:=ek
 
 ---
 
-## 7. System Architecture
+## 7. ข้อจำกัดที่รู้แล้ว
 
-<p align="center"><a href="Presentation/Smart_Cart_Architecture_A4.pdf"><img src="docs/media/architecture.png" width="900" alt="ROS 2 System Architecture"></a></p>
-
-| Node | หน้าที่ |
-|---|---|
-| `uwb_simulator_node` | จำลองระยะ UWB 4 เส้น 20 Hz (4.2) |
-| `follow_me_breadcrumb_node` | trilateration + Kalman + รอยทาง + P-control + หลบ (4.3–4.7) **ค่าเริ่มต้น** |
-| `follow_me_lqr_node` / `follow_me_mpc_node` | เหมือน breadcrumb แต่เลี้ยวด้วย LQR / MPC (4.9, 4.10) |
-| `follow_me_node` | แบบเดิม วิ่งตรงเข้าหาผู้ใช้ (`follower:=direct`) |
-| `summon_node` | โหมด SUMMON (4.11) เปิดตลอด ทำงานเฉพาะโหมดนี้ |
-| `obstacle_stop_node` | safety layer (4.8) |
-| `navigation_node` | state machine ของโหมด + watchdog |
-| `sensor_covariance_node` → `ekf_filter_node` | IMU + EKF (4.12) เฉพาะ `localization:=ekf` |
-| `teleop_person_node`, `cart_teleop_node`, `random_person_node` ×3 | คีย์บอร์ด ปุ่มรีโมต ขับเอง คนเดินสุ่ม |
-
-| Topic / Service หลัก | Type | ผู้ส่ง → ผู้รับ |
+| ปัญหา | ผล | สิ่งที่ลองแล้ว / ทางแก้ต่อ |
 |---|---|---|
-| `/uwb/distances` | `smart_cart_interfaces/UwbRanges` | uwb_simulator → follow node, navigation |
-| `/scan` | `sensor_msgs/LaserScan` | Gazebo → follow node, safety |
-| `/cmd_vel_raw` | `geometry_msgs/Twist` | follow node, summon, teleop → safety |
-| `/cmd_vel` | `geometry_msgs/Twist` | safety → Gazebo DiffDrive |
-| `/nav/current_mode` | `std_msgs/String` | navigation → follow node (heartbeat) |
-| `/nav/status` | `smart_cart_interfaces/NavStatus` | navigation → ผู้ใช้ |
-| `/summon/state` | `std_msgs/String` | summon → ผู้ใช้ |
-| `/nav/set_mode` (service) | `smart_cart_interfaces/SetMode` | teleop, summon, cart_teleop → navigation |
-| TF `odom → base_link` | — | DiffDrive / diff_drive_controller / EKF → follow node, summon |
+| UWB หาย 4 s ตรงหัวมุม | ตามไม่ทัน (ไม่ชน) | ไม่มีรอยทางช่วงนั้น ลองรีเซ็ต Kalman แล้วแย่ลง ต้องมี local planner |
+| ปลายชั้นวางสั้นถูกนับเป็นคน | ชะลอสั้น ๆ 4–5 ครั้ง/รอบ, SUMMON รอ 4 s ก่อนอ้อม | LiDAR 2D แยกปลายชั้นวางกับคนยืนนิ่งไม่ได้ |
+| ตำแหน่งผู้ใช้ตามหลัง ~0.2 m | — | `person_filter:=cv` ลดเหลือ 0.08 m แต่รถชิดผู้ใช้ขึ้น |
+| MPC ไม่สม่ำเสมอที่มุมแคบ | แตะชั้นวาง 1/3 รอบ | ควร linearize ด้วยมุมจริง (SQP) และให้ MPC รู้ factor ของ safety |
+| ของวางทับรอยทาง (`lowbox`) | ตามไม่ทัน | carrot ดึงรถกลับเข้าหาของ ต้องมี local planner |
+| LiDAR ในตะกร้าถูกสินค้าบัง | ข้างรถเห็น 29 %, ท้าย 0 % | `sensor_layout:=bumper` แก้ด้านหน้าและของเตี้ย ข้างรถยังต้องเพิ่มเซนเซอร์ |
+| SUMMON | ใช้ได้ในระยะ UWB 10 m, ทดสอบกับผู้ใช้ยืนนิ่ง | ต้องมีแผนที่ถ้าจะเรียกจากไกล |
 
-รายการ topic, TF, frame และหลักการ ROS 2 ที่ใช้ครบทุกตัวอยู่ใน [docs/README_full.md ข้อ 7](docs/README_full.md#7-system-architecture)
+รายการเต็ม 12 ข้อและสิ่งที่ควรทำต่ออยู่ใน [docs/README_full.md](docs/README_full.md#ปัญหาที่ยังติดอยู่)
 
 ---
 
-## 8. โครงสร้าง repository
+## 8. ติดตั้งและรัน
+
+ทดสอบกับ **Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Python 3.12**
+
+### 8.1 ติดตั้ง
+
+```bash
+sudo apt update
+sudo apt install -y \
+  ros-jazzy-ros-gz ros-jazzy-xacro \
+  ros-jazzy-robot-state-publisher ros-jazzy-rviz2 \
+  ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-gz-ros2-control \
+  ros-jazzy-robot-localization \
+  python3-numpy python3-scipy
+pip3 install --break-system-packages osqp    # ใช้เฉพาะ follower:=mpc
+```
+
+ใช้ numpy จาก apt (1.x) เพราะ numpy 2.x ใช้กับ ROS 2 Jazzy ไม่ได้ `robot-localization` ใช้เฉพาะ `localization:=ekf` ส่วน ros2_control ใช้เฉพาะ `drive:=ros2_control`
+
+### 8.2 Build
+
+```bash
+git clone git@github.com:babyshark42/follow-me-robot.git
+cd follow-me-robot
+source /opt/ros/jazzy/setup.bash
+colcon build --base-paths packages --symlink-install
+source install/setup.bash
+```
+
+ทุก terminal ใหม่ต้อง `source /opt/ros/jazzy/setup.bash` และ `source install/setup.bash` ก่อน
+
+### 8.3 เปิดระบบ
+
+```bash
+# terminal 1: Gazebo + ทุก node + RViz (รอ ~12 s จนขึ้น READY รถเริ่มที่ IDLE)
+ros2 launch smart_cart_behaviour start_all.launch.py
+
+# terminal 2: คีย์บอร์ดบังคับผู้ใช้ + ปุ่มรีโมต
+ros2 run smart_cart_behaviour teleop_person_node
+```
+
+| ปุ่ม | ทำอะไร |
+|---|---|
+| `W` `S` `A` `D` / `SPACE` | ผู้ใช้เดินหน้า ถอย หมุนซ้าย หมุนขวา / หยุด |
+| `+` `-` `R` | เพิ่ม ลด รีเซ็ตความเร็วผู้ใช้ |
+| `1` `2` `3` `4` | **STOP**, **FOLLOW**, **IDLE**, **SUMMON** |
+
+ขับรถเอง: `ros2 run smart_cart_behaviour cart_teleop_node` (เข้า MANUAL ให้เอง) · สั่งโหมดจาก terminal: `ros2 service call /nav/set_mode smart_cart_interfaces/srv/SetMode "{mode: FOLLOW}"`
+
+### 8.4 Launch argument ที่ใช้บ่อย
+
+| Argument | ค่าเริ่มต้น | ตัวเลือก |
+|---|---|---|
+| `follower` | `breadcrumb` | `breadcrumb` (P-control) · `lqr` · `mpc` · `direct` (วิ่งตรงเข้าหาผู้ใช้ ไว้เทียบ) |
+| `localization` | `wheel` | `wheel` (นับรอบล้อ) · `ekf` (wheel + IMU) |
+| `drive` | `gz` | `gz` (plugin DiffDrive) · `ros2_control` |
+| `sensor_layout` | `basket` | `basket` (LiDAR ในตะกร้า) · `bumper` (LiDAR ที่กันชน + ultrasonic หลัง) |
+| `gui` / `random_people` | `true` / `true` | `false` = headless / ไม่มีคนเดินสุ่ม |
+| `nlos` | `0.0` | ระยะ UWB ที่ยาวขึ้น (m) เมื่อชั้นวางบัง |
+| `person_filter` | `rw` | `rw` (random walk) · `cv` (constant velocity, ทดลอง) |
+| `cart_x/y/yaw`, `person_x/y/yaw` | `-8,0,0` / `-6,0,0` | ตำแหน่ง spawn ในพิกัด world |
+
+**ปรับค่าจูน:** แก้ [`config/follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml) แล้วเปิดใหม่ หรือปรับตอนรัน เช่น `ros2 param set /follow_me_breadcrumb_node caution_speed 0.25`
+
+---
+
+## 9. โครงสร้าง repository
 
 ```
 packages/
@@ -742,22 +844,6 @@ docs/README_full.md         README ฉบับละเอียด (ผลท�
 ```
 
 ไฟล์ที่เปิดดูบ่อย: [`follow_me_breadcrumb_node.py`](packages/smart_cart_behaviour/smart_cart_behaviour/follow_me_breadcrumb_node.py) (ขั้น 1–6), [`obstacle_stop_node.py`](packages/smart_cart_behaviour/smart_cart_behaviour/obstacle_stop_node.py) (ขั้น 7), [`summon_node.py`](packages/smart_cart_behaviour/smart_cart_behaviour/summon_node.py), [`person_filter.py`](packages/smart_cart_navigation/smart_cart_navigation/person_filter.py), [`follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml)
-
----
-
-## 9. ข้อจำกัดที่รู้แล้ว
-
-| ปัญหา | ผล | สิ่งที่ลองแล้ว / ทางแก้ต่อ |
-|---|---|---|
-| UWB หาย 4 s ตรงหัวมุม | ตามไม่ทัน (ไม่ชน) | ไม่มีรอยทางช่วงนั้น ลองรีเซ็ต Kalman แล้วแย่ลง ต้องมี local planner |
-| ปลายชั้นวางสั้นถูกนับเป็นคน | ชะลอสั้น ๆ 4–5 ครั้ง/รอบ, SUMMON รอ 4 s ก่อนอ้อม | LiDAR 2D แยกปลายชั้นวางกับคนยืนนิ่งไม่ได้ |
-| ตำแหน่งผู้ใช้ตามหลัง ~0.2 m | — | `person_filter:=cv` ลดเหลือ 0.08 m แต่รถชิดผู้ใช้ขึ้น |
-| MPC ไม่สม่ำเสมอที่มุมแคบ | แตะชั้นวาง 1/3 รอบ | ควร linearize ด้วยมุมจริง (SQP) และให้ MPC รู้ factor ของ safety |
-| ของวางทับรอยทาง (`lowbox`) | ตามไม่ทัน | carrot ดึงรถกลับเข้าหาของ ต้องมี local planner |
-| LiDAR ในตะกร้าถูกสินค้าบัง | ข้างรถเห็น 29 %, ท้าย 0 % | `sensor_layout:=bumper` แก้ด้านหน้าและของเตี้ย ข้างรถยังต้องเพิ่มเซนเซอร์ |
-| SUMMON | ใช้ได้ในระยะ UWB 10 m, ทดสอบกับผู้ใช้ยืนนิ่ง | ต้องมีแผนที่ถ้าจะเรียกจากไกล |
-
-รายการเต็ม 12 ข้อและสิ่งที่ควรทำต่ออยู่ใน [docs/README_full.md](docs/README_full.md#ปัญหาที่ยังติดอยู่)
 
 ---
 
