@@ -17,6 +17,12 @@
 >
 > **ขอบเขต:** simulation เท่านั้น (Gazebo Harmonic) ไม่มี hardware จริง ผลทั้งหมดวัดจาก ground truth ของ Gazebo
 
+> **TL;DR**
+> - ผู้ใช้ถือ UWB tag รถรู้ว่าผู้ใช้อยู่ไหนจากระยะถึง anchor 4 ตัว แล้วกรอง noise ด้วย Kalman filter
+> - รถไม่วิ่งตรงเข้าหาผู้ใช้ แต่**วิ่งตามรอยทางที่ผู้ใช้เดินผ่าน** ห่าง 1 m จึงเลี้ยวอ้อมชั้นวางได้โดยไม่ต้องมีแผนที่
+> - LiDAR ใช้ชะลอเมื่อมีคน และหลบชั้นวาง safety layer เป็นด่านสุดท้ายที่ลดความเร็วก่อนถึงล้อ
+> - ใช้ P-control เป็นค่าเริ่มต้น เพราะเมื่อเทียบใน Gazebo แล้วเสถียรกว่า LQR และ MPC
+
 README นี้เล่าตามลำดับขั้นของระบบ ตั้งแต่ UWB วัดระยะจนถึงล้อหมุน แต่ละขั้นมีครบในที่เดียว ได้แก่ ทำอะไร node / topic ของ ROS 2 สมการพร้อมความหมาย และค่าที่จูน วิธีติดตั้งและรันอยู่[ท้ายไฟล์](#18-ติดตั้งและรัน) ผลการทดลองทุกรอบและประวัติการแก้อยู่ใน [docs/README_full.md](docs/README_full.md)
 
 ## สารบัญ
@@ -46,6 +52,8 @@ README นี้เล่าตามลำดับขั้นของระ�
 
 ## 1. ภาพรวม
 
+### 1.1 รถทำอะไรได้บ้าง
+
 | ความสามารถ | สรุปสั้น ๆ |
 |---|---|
 | **FOLLOW** (ปุ่ม 2) | ตามผู้ใช้ห่าง 1 m **ตามรอยทาง**ที่ผู้ใช้เดิน เลี้ยวอ้อมหัวชั้นวางตามทางเดียวกับผู้ใช้ ไม่ตัดมุม |
@@ -60,7 +68,23 @@ README นี้เล่าตามลำดับขั้นของระ�
 
 **เงื่อนไขการใช้งาน:** พื้นเรียบ 2D · ผู้ใช้ 1 คนถือ tag 1 ตัว เดินได้ถึง ~0.6 m/s · tag ห่างรถไม่เกิน 10 m · รถเร็วสุด 0.8 m/s (SUMMON 0.6 m/s) · SUMMON ทดสอบกับผู้ใช้ยืนนิ่ง (ตารางเต็มอยู่ใน [README_full](docs/README_full.md#เงื่อนไขการทำงาน))
 
-### ระบบทำงานยังไง
+### 1.2 คำที่ใช้ตลอดทั้งไฟล์
+
+| คำ | ความหมาย |
+|---|---|
+| **UWB** (Ultra-Wideband) | วิทยุระยะสั้นที่วัดระยะได้แม่น ~±10 cm |
+| **tag / anchor** | tag คือตัวส่งที่ผู้ใช้ถือ 1 ตัว · anchor คือตัวรับ 4 ตัวที่มุมรถ แต่ละตัววัดระยะถึง tag |
+| **LiDAR** | เซนเซอร์ยิงเลเซอร์รอบตัว 360° ได้ระยะถึงสิ่งกีดขวางทุกทิศ (topic `/scan`) |
+| **node / topic / service** | node = โปรแกรม 1 ตัวใน ROS 2 · topic = ช่องส่งข้อมูลต่อเนื่อง · service = ถาม-ตอบครั้งเดียว |
+| **frame `base_link`** | พิกัดที่ติดกับตัวรถ (+x หน้ารถ, +y ซ้าย) |
+| **frame `odom`** | พิกัดที่อยู่นิ่งกับพื้น จุดเริ่มคือที่รถเกิด |
+| **TF `odom → base_link`** | ตำแหน่งและมุมของรถในพิกัด `odom` ได้จากการนับรอบล้อ (odometry) ใช้แปลงของที่วัดจากรถไปเป็นพิกัดพื้น |
+| **crumb (breadcrumb)** | จุดที่วางไว้ตามทางที่ผู้ใช้เดินผ่าน ต่อกันเป็น "รอยทาง" |
+| **carrot** | จุดบนรอยทางที่อยู่ข้างหน้ารถ 0.8 m รถเลี้ยวเข้าหาจุดนี้ |
+| **$v$, $\omega$** | คำสั่งความเร็วเดินหน้า (m/s) และความเร็วเลี้ยว (rad/s, บวก = ซ้าย) |
+| **follow node** | `follow_me_breadcrumb_node` node หลักที่ทำขั้น 2–7 |
+
+### 1.3 ระบบทำงานยังไง
 
 ```
  Gazebo: รถ ผู้ใช้ ชั้นวาง
@@ -108,6 +132,8 @@ README นี้เล่าตามลำดับขั้นของระ�
 
 ## 2. ขั้นที่ 1 — UWB วัดระยะถึงผู้ใช้
 
+**สรุป:** anchor 4 ตัวบนรถวัดระยะถึง tag ของผู้ใช้ ได้ตัวเลขระยะ 4 ค่า ทุก 50 ms
+
 > **ROS 2:** `uwb_simulator_node` (20 Hz)  
 > **รับ:** `/person/ground_truth`, `/smart_cart/ground_truth` (pose จริงจาก Gazebo)  
 > **ส่ง:** `/uwb/distances` (`smart_cart_interfaces/UwbRanges` = header + ระยะ 4 ค่า)  
@@ -137,6 +163,8 @@ $$d_i = \lVert \mathbf{p} - \mathbf{a}_i \rVert + 0.02 + n_i, \qquad n_i \sim \m
 ---
 
 ## 3. ขั้นที่ 2 — Trilateration หาตำแหน่งผู้ใช้
+
+**สรุป:** เอาระยะ 4 ค่ามาคำนวณว่าผู้ใช้อยู่ตรงไหนเทียบกับรถ แล้วแปลงเป็นพิกัดพื้น (`odom`)
 
 > **ROS 2:** follow node (ใน callback ของ `/uwb/distances`)  
 > **รับ:** `/uwb/distances`, TF `odom → base_link`  
@@ -181,6 +209,8 @@ $$\mathbf{z} = \mathbf{c} + R(\psi)\,\mathbf{p}$$
 ---
 
 ## 4. ขั้นที่ 3 — Kalman filter กรอง noise
+
+**สรุป:** ตำแหน่งจากขั้น 2 กระโดดไปมาเพราะ noise Kalman filter เฉลี่ยให้นิ่ง โดยแลกกับการตามหลังเล็กน้อย
 
 > **ROS 2:** follow node  
 > **รับ:** $\mathbf{z}$ จากขั้น 2 (ครั้งเดียวต่อค่าใหม่ ดูจาก `header.stamp`)  
@@ -237,6 +267,8 @@ $$\hat{\mathbf{p}} \leftarrow \hat{\mathbf{p}} + K(\mathbf{z} - \hat{\mathbf{p}}
 
 ## 5. ขั้นที่ 4 — กรอง LiDAR: ตัดตัวรถ ตัดผู้ใช้ แยกคนกับชั้นวาง
 
+**สรุป:** เตรียมข้อมูล LiDAR ทิ้งจุดที่โดนตัวรถเองและตัวผู้ใช้ แล้วบอกว่าของที่เหลือเป็น "คน" หรือ "ชั้นวาง"
+
 > **ROS 2:** follow node (10 Hz ตาม LiDAR)  
 > **รับ:** `/scan` (`sensor_msgs/LaserScan`), TF `base_link → lidar_link`, $\hat{\mathbf{p}}$ จากขั้น 3  
 > **ส่ง:** `r_front`, กลุ่มจุดที่เป็นคน / ชั้นวาง → ขั้น 6–7  
@@ -274,6 +306,8 @@ $$\hat{\mathbf{p}} \leftarrow \hat{\mathbf{p}} + K(\mathbf{z} - \hat{\mathbf{p}}
 
 ## 6. ขั้นที่ 5 — Breadcrumb: เก็บรอยทางของผู้ใช้
 
+**สรุป:** วางจุด (crumb) ตามทางที่ผู้ใช้เดิน และลบจุดที่รถผ่านไปแล้ว ได้ "รอยทาง" ให้รถวิ่งตาม
+
 > **ROS 2:** follow node (20 Hz)  
 > **รับ:** $\hat{\mathbf{p}}$ จากขั้น 3, ตำแหน่งรถจาก TF  
 > **ส่ง:** รอยทาง → ขั้น 6, `/follow/breadcrumbs` (`visualization_msgs/Marker`) ให้ดูใน RViz  
@@ -301,6 +335,8 @@ $$\hat{\mathbf{p}} \leftarrow \hat{\mathbf{p}} + K(\mathbf{z} - \hat{\mathbf{p}}
 ---
 
 ## 7. ขั้นที่ 6 — Controller: เล็ง carrot บนรอยทาง
+
+**สรุป:** เลือกจุด carrot บนรอยทางห่างหน้ารถ 0.8 m แล้วคำนวณ $v$ และ $\omega$ ให้รถวิ่งเข้าหาจุดนั้นและรักษาระยะห่างผู้ใช้ 1 m
 
 > **ROS 2:** follow node (timer 0.05 s); เลือกด้วย launch `follower:=breadcrumb | lqr | mpc`  
 > **รับ:** รอยทางจากขั้น 5, ระยะ $d$ ถึงผู้ใช้  
@@ -517,6 +553,8 @@ $$0 \le v[k] \le v_{limit}[k], \quad |\omega[k]| \le 1.2, \quad \Delta v \le 1.0
 
 ## 8. ขั้นที่ 7 — หลบสิ่งกีดขวาง
 
+**สรุป:** ถ้ามีของขวางข้างหน้า ให้ชะลอ หยุดรอ แล้วค่อยหมุนหลบ ถ้าเป็นคนให้ช้าลงหรือรอ ไม่หลบ
+
 > **ROS 2:** follow node  
 > **รับ:** $(v, \omega)$ จากขั้น 6, `r_front` และคน/ชั้นวางจากขั้น 4  
 > **ส่ง:** `/cmd_vel_raw` (`geometry_msgs/Twist`, 20 Hz) → ขั้น 8  
@@ -587,6 +625,8 @@ $$\text{push} = \frac{0.12 - \text{gap}}{0.12} \qquad \omega \mathrel{+}= 0.8\,\
 
 ## 9. ขั้นที่ 8 — Safety layer
 
+**สรุป:** ด่านสุดท้ายก่อนถึงล้อ ดูระยะของที่ใกล้สุดแล้ว**ลด**ความเร็วลง (ไม่เพิ่มและไม่เลี้ยวเอง)
+
 > **ROS 2:** `obstacle_stop_node` (ตรวจซ้ำทุก 0.05 s)  
 > **รับ:** `/cmd_vel_raw`, `/scan`, `/ultrasonic/left`, `/ultrasonic/right` (`bumper`: `/ultrasonic/rear_*`)  
 > **ส่ง:** `/cmd_vel` (`Twist`) หรือ `/diff_drive_controller/cmd_vel` (`TwistStamped`) ถ้า `drive:=ros2_control`  
@@ -627,6 +667,8 @@ $$k(r) = \begin{cases} 1.0 & r \ge 1.50 \text{ m} \\ 0.8 & 0.80 \le r < 1.50 \te
 ---
 
 ## 10. ขั้นที่ 9 — ล้อและตำแหน่งของรถ
+
+**สรุป:** ล้อหมุนตามคำสั่ง รถขยับ และรถนับรอบล้อเพื่อรู้ตำแหน่งตัวเอง แล้ววนกลับไปขั้น 2
 
 > **ROS 2:** Gazebo plugin `DiffDrive` (ค่าเริ่มต้น) หรือ `diff_drive_controller` ของ ros2_control  
 > **รับ:** `/cmd_vel`  
@@ -685,6 +727,8 @@ $$\omega_{left} = \frac{v - \omega\,b/2}{r} \qquad \omega_{right} = \frac{v + \o
 
 ## 11. โหมดและ watchdog
 
+**สรุป:** `navigation_node` ตัดสินว่ารถอยู่โหมดไหน (FOLLOW, SUMMON, ...) และหยุดรถเองเมื่อสัญญาณหรือ node ใดเงียบไป
+
 > **ROS 2:** `navigation_node`  
 > **รับ:** service `/nav/set_mode` (`smart_cart_interfaces/SetMode`), `/uwb/distances`  
 > **ส่ง:** `/nav/current_mode` (`std_msgs/String`, ทันทีที่เปลี่ยนและซ้ำทุก 0.5 s), `/nav/status` (`NavStatus`), `/cmd_vel_raw` = 0 ตอน IDLE / STOP  
@@ -713,6 +757,8 @@ pipeline ขั้น 2–7 ทำงานเฉพาะตอนโหมด 
 ---
 
 ## 12. SUMMON: เรียกรถมาหา
+
+**สรุป:** กดปุ่ม 4 รถวิ่งตรงไปหาผู้ใช้ ถ้าชนชั้นวางให้เดินเลียบขอบจนพ้น แล้ววิ่งตรงต่อ (Bug algorithm)
 
 > **ROS 2:** `summon_node` (subclass ของ follow node ใช้ขั้น 1–4 และ 8 ร่วมกัน)  
 > **รับ:** `/uwb/distances`, `/scan`, TF, `/nav/current_mode`  
@@ -776,6 +822,8 @@ $$\omega = 1.5\cdot\text{heading} \qquad v = 0.35\cdot\max(0,\ \cos\text{heading
 ---
 
 ## 13. IMU + EKF (ทางเลือก)
+
+**สรุป:** รวม gyro ของ IMU เข้ากับการนับรอบล้อ ให้ตำแหน่งรถแม่นขึ้นเมื่อล้อลื่น ใช้แทนตำแหน่งจากขั้น 9
 
 > **ROS 2:** `sensor_covariance_node` → `ekf_filter_node` (`robot_localization`, 30 Hz) เปิดด้วย `localization:=ekf`  
 > **รับ:** `/odom` (wheel), `/imu` (100 Hz)  
