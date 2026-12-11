@@ -18,10 +18,10 @@
 > **ขอบเขต:** simulation เท่านั้น (Gazebo Harmonic) ไม่มี hardware จริง ผลทั้งหมดวัดจาก ground truth ของ Gazebo
 
 > **TL;DR**
-> - ผู้ใช้ถือ UWB tag รถรู้ว่าผู้ใช้อยู่ไหนจากระยะถึง anchor 4 ตัว แล้วกรอง noise ด้วย Kalman filter
+> - ผู้ใช้ถือ UWB tag รถรู้ว่าผู้ใช้อยู่ไหนจากระยะถึง anchor 4 ตัว แล้วกรอง noise (สัญญาณรบกวน) ด้วย Kalman filter (ตัวกรองที่เฉลี่ยค่าใหม่กับค่าเดิม)
 > - รถไม่วิ่งตรงเข้าหาผู้ใช้ แต่**วิ่งตามรอยทางที่ผู้ใช้เดินผ่าน** ห่าง 1 m จึงเลี้ยวอ้อมชั้นวางได้โดยไม่ต้องมีแผนที่
 > - LiDAR ใช้ชะลอเมื่อมีคน และหลบชั้นวาง safety layer เป็นด่านสุดท้ายที่ลดความเร็วก่อนถึงล้อ
-> - ใช้ P-control เป็นค่าเริ่มต้น เพราะเมื่อเทียบใน Gazebo แล้วเสถียรกว่า LQR และ MPC
+> - ใช้ P-control (สั่งตามขนาดของ error) เป็นค่าเริ่มต้น เพราะเมื่อเทียบใน Gazebo แล้วเสถียรกว่า LQR และ MPC
 
 README นี้เล่าตามลำดับขั้นของระบบ ตั้งแต่ UWB วัดระยะจนถึงล้อหมุน แต่ละขั้นมีครบในที่เดียว ได้แก่ ทำอะไร node / topic ของ ROS 2 สมการพร้อมความหมาย และค่าที่จูน วิธีติดตั้งและรันอยู่[ท้ายไฟล์](#18-ติดตั้งและรัน) ผลการทดลองทุกรอบและประวัติการแก้อยู่ใน [docs/README_full.md](docs/README_full.md)
 
@@ -82,31 +82,48 @@ README นี้เล่าตามลำดับขั้นของระ�
 | **crumb (breadcrumb)** | จุดที่วางไว้ตามทางที่ผู้ใช้เดินผ่าน ต่อกันเป็น "รอยทาง" |
 | **carrot** | จุดบนรอยทางที่อยู่ข้างหน้ารถ 0.8 m รถเลี้ยวเข้าหาจุดนี้ |
 | **$v$, $\omega$** | คำสั่งความเร็วเดินหน้า (m/s) และความเร็วเลี้ยว (rad/s, บวก = ซ้าย) |
+| **noise** | สัญญาณรบกวน ทำให้ค่าที่วัดกระโดดไปมารอบค่าจริง |
+| **gain** | ตัวคูณที่บอกว่า error เท่านี้ ให้สั่งแรงแค่ไหน |
+| **P-control** | สั่ง = gain × error (P = proportional, ตามสัดส่วน) |
+| **deadband** | ช่วง error เล็ก ๆ ที่ให้ถือว่าเป็น 0 กันรถขยับตาม noise |
+| **hysteresis** | ใช้เกณฑ์หยุดกับเกณฑ์ออกตัวคนละค่า กันรถหยุด-ออกรัว ๆ ตรงขอบ |
+| **curvature ($\kappa$)** | ความโค้งของทาง = 1 / รัศมีโค้ง ยิ่งมากยิ่งโค้งแรง |
+| **corridor** | แถบกว้างเท่ารถ (+10 cm) ยื่นไปข้างหน้า ใช้ดูว่ามีอะไรขวางทางที่รถจะวิ่งผ่าน |
+| **LQR / MPC** | controller ทางเลือก: LQR (Linear Quadratic Regulator) คำนวณ gain ที่ดีที่สุดจากสมการ · MPC (Model Predictive Control) วางแผนคำสั่งล่วงหน้า 2 s ทุกรอบ |
 | **follow node** | `follow_me_breadcrumb_node` node หลักที่ทำขั้น 2–7 |
 
 ### 1.3 ระบบทำงานยังไง
 
+```mermaid
+flowchart TD
+    G["Gazebo: รถ ผู้ใช้ ชั้นวาง"]
+    S1["1. UWB วัดระยะ 4 เส้น<br/>uwb_simulator_node"]
+    subgraph F["follow node: follow_me_breadcrumb_node"]
+        S2["2. Trilateration<br/>ระยะ 4 เส้น เป็นตำแหน่งผู้ใช้"]
+        S3["3. Kalman filter<br/>กรอง noise ให้นิ่ง"]
+        S4["4. กรอง LiDAR<br/>ตัดตัวรถ ตัดผู้ใช้ แยกคนกับชั้นวาง"]
+        S5["5. Breadcrumb<br/>เก็บรอยทางที่ผู้ใช้เดิน"]
+        S6["6. Controller<br/>เล็ง carrot ได้ v และ ω"]
+        S7["7. หลบสิ่งกีดขวาง<br/>ชะลอ รอ หมุนหลบ"]
+    end
+    S8["8. Safety layer<br/>obstacle_stop_node"]
+    S9["9. ล้อหมุน รถขยับ<br/>DiffDrive นับรอบล้อ"]
+    G -- "pose ผู้ใช้" --> S1
+    S1 -- "/uwb/distances 20 Hz" --> S2
+    S2 --> S3
+    S3 --> S5
+    S3 --> S4
+    G -- "/scan 10 Hz" --> S4
+    S5 --> S6
+    S6 --> S7
+    S4 --> S7
+    S7 -- "/cmd_vel_raw" --> S8
+    S8 -- "/cmd_vel" --> S9
+    S9 -- "TF odom ถึง base_link" --> S2
+    S9 --> G
 ```
- Gazebo: รถ ผู้ใช้ ชั้นวาง
-   │ pose จริงของผู้ใช้                  │ /scan (10 Hz)            ▲ /cmd_vel
-   ▼                                     │                          │
- [1] UWB วัดระยะ 4 เส้น  ── /uwb/distances (20 Hz) ──┐               │
-                                                     ▼               │
- ┌──────────────── follow node (follow_me_breadcrumb_node) ────────────────┐
- │ [2] Trilateration: ระยะ 4 เส้น → ตำแหน่งผู้ใช้ → แปลงเข้า odom (ใช้ TF)   │
- │ [3] Kalman filter: กรอง noise ของตำแหน่งผู้ใช้                            │
- │ [4] กรอง LiDAR: ตัดตัวรถ ตัดตัวผู้ใช้ แยกคน/ชั้นวาง        ◄── /scan    │
- │ [5] Breadcrumb: วาง crumb ตามทางที่ผู้ใช้เดิน ลบ crumb ที่ผ่านแล้ว         │
- │ [6] Controller: เล็ง carrot 0.8 m บนรอยทาง → (v, ω)                      │
- │ [7] หลบสิ่งกีดขวาง: ชะลอ / หยุดรอ / หมุนหลบ                              │
- └──────────────────────────────┬──────────────────────────────────────────┘
-                                │ /cmd_vel_raw (20 Hz)
-                                ▼
- [8] Safety layer (obstacle_stop_node): ลดความเร็วตามระยะของที่ใกล้สุด
-                                │ /cmd_vel
-                                ▼
- [9] ล้อ (DiffDrive) → รถขยับ → /odom + TF odom → base_link → วนกลับไปขั้น 2, 5
-```
+
+*รูป: ข้อมูลไหลจากบนลงล่าง กล่องเลข 1–9 คือขั้นที่อธิบายในข้อ 2–10 ข้อความบนลูกศรคือชื่อ topic ของ ROS 2 กรอบใหญ่ตรงกลางคือ node เดียวที่ทำขั้น 2–7 ลูกศรจากขั้น 9 กลับไปขั้น 2 คือวง loop ที่วนทุก 0.05 s*
 
 หลักของงานนี้: รถ**ไม่มีแผนที่** ใช้ทางที่ผู้ใช้เพิ่งเดินผ่านเป็นเส้นทาง แล้วใช้ LiDAR จัดการสิ่งที่ไม่อยู่บนรอยทาง ทั้งระบบเป็นวง loop เดียวที่วนทุก **0.05 s (20 Hz)**
 
@@ -202,6 +219,8 @@ $$\mathbf{z} = \mathbf{c} + R(\psi)\,\mathbf{p}$$
 
 <p align="center"><img src="docs/media/eq_trilateration.png" width="620" alt="Trilateration example"></p>
 
+*รูป: สี่เหลี่ยมดำ a0–a3 คือ anchor ที่มุมรถ เส้นประคือวงกลมรัศมีเท่าระยะที่แต่ละ anchor วัดได้ — ดูที่จุดสีฟ้าที่วงกลมทั้ง 4 วงตัดกัน นั่นคือตำแหน่งผู้ใช้*
+
 **ตัวอย่าง (ไม่มี noise):** ผู้ใช้ที่ (2.0, 0.5), d = (1.702, 1.832, 2.336, 2.432) → แถว 1: −0.92p_y = −0.46, แถว 2: −1.28p_x = −2.56, แถว 3: −1.28p_x − 0.92p_y = −3.02 → p = (2.00, 0.50)
 
 **ไม่มีค่าที่จูน** ในข้อนี้ (เป็นเรขาคณิตล้วน) ที่เลือกคือวาง anchor 4 มุมให้ห่างกันมากที่สุด ระบบสมการจึงมี condition ดี
@@ -253,6 +272,8 @@ $$\hat{\mathbf{p}} \leftarrow \hat{\mathbf{p}} + K(\mathbf{z} - \hat{\mathbf{p}}
 | — | (`person_filter:=cv`) accel noise | 1.0 m/s² | `PERSON_ACCEL_STD` | tuning |
 
 <p align="center"><img src="docs/media/eq_kalman.png" width="620" alt="Kalman filter example"></p>
+
+*รูป: ผู้ใช้ยืน 2 s แล้วเดิน 0.6 m/s — จุดฟ้าคือค่าจาก trilateration ที่กระโดดไปมา เส้นส้มคือค่าหลัง Kalman ที่เรียบกว่ามาก แต่ตามหลังเส้นเทา (ตำแหน่งจริง) เล็กน้อยตอนเดิน*
 
 **จูนอะไรไปบ้าง**
 
@@ -401,6 +422,8 @@ $$\text{stop if } d < 1.2 \text{ m}, \qquad \text{go again if } d > 1.6 \text{ m
 | — | ความหน่วงเบรก, ระยะหยุด | 0.5 m/s², 1.1 m | `stop_decel`, `stop_at` | safety (ครึ่งของที่ล้อทำได้ 1.0 m/s²) |
 
 <p align="center"><img src="docs/media/eq_carrot.png" width="620" alt="Carrot on the trail example"></p>
+
+*รูป: มองจากด้านบน รถอยู่ซ้าย ผู้ใช้เลี้ยวอ้อมชั้นวาง (สี่เหลี่ยมเทา) — วงกลมฟ้าคือ crumb เส้นประเทาคือทางตรงที่ชนชั้นวาง ข้าวหลามตัดส้มทึบคือ carrot ที่รถเล็ง ซึ่งอยู่บนรอยทางจริง ไม่ชนชั้นวาง*
 
 **ตัวอย่าง (รูปบน):** L = 2.40 m, α = 0.38 rad → v = min(0.8, 0.84) × cos 22° = **0.74 m/s**, ω = 1.5 × 0.38 = **0.57 rad/s** · curvature κ = 0.93 → v ≤ 0.86 (ไม่บังคับ) · ระยะเบรก d = 2.21 → v ≤ 1.05 (ไม่บังคับ)
 
@@ -715,6 +738,8 @@ $$\omega_{left} = \frac{v - \omega\,b/2}{r} \qquad \omega_{right} = \frac{v + \o
 
 <p align="center"><img src="docs/media/tf_frames.png" width="760" alt="TF tree and frames"></p>
 
+*รูป: (A) ผังว่า frame ไหนต่อจาก frame ไหน และ node ไหนส่ง (B) มองจากด้านบน — `odom` อยู่นิ่งที่จุดที่รถเกิด `base_link` ขยับไปกับรถ ตำแหน่งผู้ใช้วัดเทียบรถ แล้วแปลงเข้า `odom`*
+
 | Frame | origin | ใครส่ง | ใช้ทำอะไร |
 |---|---|---|---|
 | `world` | กลางร้านใน Gazebo | Gazebo (`/<model>/ground_truth`) | ground truth เท่านั้น (จำลอง UWB, วัดผล) controller ไม่ใช้ |
@@ -735,6 +760,22 @@ $$\omega_{left} = \frac{v - \omega\,b/2}{r} \qquad \omega_{right} = \frac{v + \o
 > **ไฟล์:** [`navigation_node.py`](packages/smart_cart_navigation/smart_cart_navigation/navigation_node.py)
 
 pipeline ขั้น 2–7 ทำงานเฉพาะตอนโหมด FOLLOW `navigation_node` เป็นตัวตัดสินว่าตอนนี้อยู่โหมดไหน
+
+```mermaid
+stateDiagram-v2
+    [*] --> IDLE
+    IDLE --> FOLLOW: ปุ่ม 2 และได้ยิน UWB
+    IDLE --> SUMMON: ปุ่ม 4 และได้ยิน UWB
+    FOLLOW --> STOP: ปุ่ม 1
+    SUMMON --> STOP: ปุ่ม 1
+    STOP --> FOLLOW: ปุ่ม 2
+    FOLLOW --> IDLE: ปุ่ม 3 หรือ UWB หายเกิน 5 s
+    SUMMON --> IDLE: ถึงผู้ใช้ หรือ ไปไม่ได้
+    IDLE --> MANUAL: เปิด cart_teleop_node
+    MANUAL --> IDLE: ปิด cart_teleop_node
+```
+
+*รูป: โหมดหลักและปุ่มที่ใช้เปลี่ยน (ปุ่ม 1 STOP กดได้จากทุกโหมด) — ดูว่าการเข้า FOLLOW และ SUMMON ต้องได้ยิน UWB ก่อนเสมอ*
 
 | โหมด | ใครขับรถ | เข้าโหมดยังไง |
 |---|---|---|
@@ -766,6 +807,23 @@ pipeline ขั้น 2–7 ทำงานเฉพาะตอนโหมด 
 > **ไฟล์:** [`summon_node.py`](packages/smart_cart_behaviour/smart_cart_behaviour/summon_node.py)
 
 แทนขั้น 5–7 ด้วย Bug algorithm เพราะไม่มีรอยทาง (ผู้ใช้ไม่ได้เดินนำ) และไม่มีแผนที่ รู้แค่ทิศไปผู้ใช้ (UWB) กับ LiDAR
+
+```mermaid
+stateDiagram-v2
+    [*] --> GO
+    GO --> WALL: ชั้นวางข้างหน้าใกล้กว่า 0.7 m
+    GO --> WAIT: มีคนข้างหน้า
+    WAIT --> GO: คนเดินไปแล้ว
+    WAIT --> WALL: รอเกิน 4 s
+    WALL --> GO: ใกล้ผู้ใช้กว่าตอนชน 0.3 m และทางโล่ง
+    WALL --> WALL: วนกลับจุดชน ลองอีกข้าง
+    GO --> DONE: ห่างผู้ใช้ไม่เกิน 1 m
+    WALL --> FAILED: ลองครบ 2 ข้าง หรือเกิน 180 s
+    DONE --> [*]
+    FAILED --> [*]
+```
+
+*รูป: SUMMON เป็น state machine — วิ่งตรง (GO) จนชนชั้นวาง แล้วเลียบขอบ (WALL) จนเข้าเงื่อนไขออก แล้วกลับไปวิ่งตรง ซ้ำจนถึงผู้ใช้*
 
 | State | ทำอะไร | ออกเมื่อ |
 |---|---|---|
@@ -818,6 +876,8 @@ $$\omega = 1.5\cdot\text{heading} \qquad v = 0.35\cdot\max(0,\ \cos\text{heading
 หลังแก้: ถึงผู้ใช้ **14/14 รอบ** ไม่แตะชั้นวางเลย ช้าสุด 58 s (ก่อนแก้แตะ 4 รอบ ช้าสุด 167 s)
 
 <p align="center"><img src="docs/media/summon_other_aisle.png" width="620" alt="Summon from the other aisle"></p>
+
+*รูป: SUMMON จากอีกช่องทางเดิน รถเริ่มที่จุดส้ม ผู้ใช้อยู่ล่าง — สีส้มคือช่วงวิ่งตรง (GO) สีเขียวและม่วงคือช่วงเดินเลียบขอบชั้นวาง (WALL) รถอ้อมชั้นวาง 2 อันจนถึงวงประ 1 m รอบผู้ใช้*
 
 ---
 
@@ -934,7 +994,7 @@ python3 scripts/experiments/summon_test.py other_aisle --launch localization:=ek
 
 <p align="center"><img src="docs/media/follower_compare_tight_norandom.png" width="820" alt="direct vs breadcrumb, tight corner"></p>
 
-*ซ้าย: วิ่งตรงเข้าหาผู้ใช้ ตัดมุมชนหัวชั้นวาง · ขวา: ตามรอยทาง เลี้ยวตามทางที่ผู้ใช้เดิน (เส้นประฟ้า = ผู้ใช้, เส้นส้ม = รถ)*
+*รูป: ทางจริงจาก Gazebo มองจากด้านบน เส้นประฟ้าคือผู้ใช้ เส้นส้มคือรถ — ซ้าย: วิ่งตรงเข้าหาผู้ใช้ ตัดมุมชนหัวชั้นวาง · ขวา: ตามรอยทาง เลี้ยวตามทางที่ผู้ใช้เดิน ไม่ชน*
 
 ---
 
@@ -944,7 +1004,7 @@ python3 scripts/experiments/summon_test.py other_aisle --launch localization:=ek
 
 <p align="center"><a href="Presentation/Smart_Cart_Architecture_A4.pdf"><img src="docs/media/architecture.png" width="900" alt="ROS 2 System Architecture"></a></p>
 
-*เส้นเขียว = topic จากผู้ส่ง (จุด) ไปผู้รับ (หัวลูกศร) · เส้นประน้ำเงิน = service · กล่องเส้นทึบ = node ที่เขียนเอง · กล่องเส้นประ = node สำเร็จรูปหรือใช้ทดสอบ · กล่องพื้นเทา = มีเฉพาะใน sim (แก้ผังได้ใน [ROS2 Diagrammer](https://pboon09.github.io/ros2_diagrammer/) ด้วย [`architecture.rosdiag.json`](docs/architecture/architecture.rosdiag.json))*
+*รูป: node ทั้งหมดของระบบ — กล่อง = node, เส้นเขียว = topic (จุดคือผู้ส่ง หัวลูกศรคือผู้รับ), เส้นประน้ำเงิน = service, กล่องพื้นเทา = มีเฉพาะใน sim*
 
 | หลักการ | ใช้ตรงไหน | ทำไม |
 |---|---|---|
