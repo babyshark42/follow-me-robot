@@ -24,7 +24,7 @@
 
 นอกจากตามผู้ใช้ (FOLLOW) ยังกดปุ่มเรียกรถให้วิ่งมาหาจากอีกฝั่งของร้านได้ (SUMMON)
 
-ข้อ 2 ถึง 10 เรียงตามทางที่ข้อมูลไหล ตั้งแต่ UWB วัดระยะจนล้อหมุน แต่ละข้อบอก node และ topic ที่เกี่ยว สมการ และค่าที่จูน วิธีติดตั้งและรันอยู่[ท้ายไฟล์](#18-ติดตั้งและรัน) ผลการทดลองทุกรอบและประวัติการแก้อยู่ใน [docs/README_full.md](docs/README_full.md)
+ข้อ 2 ถึง 10 เรียงตามทางที่ข้อมูลไหล ตั้งแต่ UWB วัดระยะจนล้อหมุน แต่ละข้อบอก node และ topic ที่เกี่ยว สมการ และค่าที่จูน วิธีติดตั้งและรันอยู่[ท้ายไฟล์](#17-ติดตั้งและรัน) ผลการทดลองทุกรอบและประวัติการแก้อยู่ใน [docs/README_full.md](docs/README_full.md)
 
 ## สารบัญ
 
@@ -43,11 +43,10 @@
 13. [IMU + EKF (ทางเลือก)](#13-imu--ekf-ทางเลือก)
 14. [สรุปค่าที่จูนทั้งหมด](#14-สรุปค่าที่จูนทั้งหมด)
 15. [ผลการทดสอบ](#15-ผลการทดสอบ)
-16. [ผัง ROS 2 ทั้งระบบและหลักการที่ใช้](#16-ผัง-ros-2-ทั้งระบบและหลักการที่ใช้)
-17. [ข้อจำกัดที่รู้แล้ว](#17-ข้อจำกัดที่รู้แล้ว)
-18. [ติดตั้งและรัน](#18-ติดตั้งและรัน)
-19. [โครงสร้าง repository](#19-โครงสร้าง-repository)
-20. [ผู้จัดทำและที่มา](#20-ผู้จัดทำและที่มา)
+16. [ข้อจำกัดที่รู้แล้ว](#16-ข้อจำกัดที่รู้แล้ว)
+17. [ติดตั้งและรัน](#17-ติดตั้งและรัน)
+18. [โครงสร้าง repository](#18-โครงสร้าง-repository)
+19. [ผู้จัดทำและที่มา](#19-ผู้จัดทำและที่มา)
 
 ---
 
@@ -159,6 +158,37 @@ flowchart TD
 
 ชื่อตัวพิมพ์เล็ก (`kp_linear`, `w_dw`) เป็น ROS parameter ใน [`follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml) หรือ `SUMMON_TUNING` ส่วนตัวพิมพ์ใหญ่ (`PERSON_Q`) เป็นค่าคงที่ในไฟล์ .py
 
+### 1.4 ผัง ROS 2 ทั้งระบบ
+
+<p align="center"><a href="Presentation/Smart_Cart_Architecture_A4.pdf"><img src="docs/media/architecture.png" width="900" alt="ROS 2 System Architecture"></a></p>
+
+*รูป: node ทั้งหมดของระบบ กล่อง = node, เส้นเขียว = topic (จุดคือผู้ส่ง หัวลูกศรคือผู้รับ), เส้นประน้ำเงิน = service, กล่องพื้นเทา = มีเฉพาะใน sim*
+
+| Node | หน้าที่ | ขั้น |
+|---|---|---|
+| `uwb_simulator_node` | จำลอง UWB ส่ง `/uwb/distances` | 1 |
+| `follow_me_breadcrumb_node` (หรือ `follow_me_lqr_node`, `follow_me_mpc_node`) | trilateration, Kalman, กรอง LiDAR, รอยทาง, controller, หลบสิ่งกีดขวาง ส่ง `/cmd_vel_raw` | 2–7 |
+| `obstacle_stop_node` | safety layer `/cmd_vel_raw` → `/cmd_vel` | 8 |
+| Gazebo DiffDrive (หรือ `diff_drive_controller`) | หมุนล้อ ส่ง `/odom` และ TF `odom → base_link` | 9 |
+| `navigation_node` | โหมด (service `/nav/set_mode`) และ watchdog | ข้อ 11 |
+| `summon_node` | โหมดเรียกรถ (Bug algorithm) | ข้อ 12 |
+| `sensor_covariance_node`, `ekf_filter_node` | รวม IMU กับ wheel odometry (`localization:=ekf`) | ข้อ 13 |
+| `teleop_person_node`, `cart_teleop_node` | บังคับผู้ใช้ กดปุ่มโหมด ขับรถเอง | — |
+
+หลักการ ROS 2 ที่ใช้
+
+| ส่วน | ใช้ทำอะไร | เหตุผล |
+|---|---|---|
+| Topic | UWB, LiDAR, คำสั่งความเร็ว, โหมด | ข้อมูลต่อเนื่องที่ค่าใหม่ทับค่าเก่า |
+| Service `/nav/set_mode` | เปลี่ยนโหมด | ผู้สั่งต้องรู้ว่าสำเร็จไหม และระบบปฏิเสธได้ (เช่น FOLLOW ตอนไม่มี UWB) |
+| Custom msg `UwbRanges` | ระยะ 4 ค่า + `header.stamp` | ให้ Kalman กรองครั้งเดียวต่อค่าใหม่ |
+| Timer 0.05 s | control loop | คำสั่งออก 20 Hz คงที่ ใช้ Δt เดียวกับในสมการ |
+| `/cmd_vel_raw` → safety → `/cmd_vel` | แยกชั้นคำสั่ง | ชั้นสุดท้ายลดความเร็วได้อย่างเดียว กันบั๊กใน controller |
+| Watchdog | UWB หาย 1 s / 5 s, LiDAR เงียบ 0.5 s, `/nav/current_mode` ขาด 1.5 s | node ล่มหรือเซนเซอร์เงียบแล้วรถต้องไม่ค้างคำสั่งเดิม |
+| Parameter YAML | `follower.yaml`, `ekf.yaml` | จูนค่าได้โดยไม่ build ใหม่ |
+
+รายละเอียด topic ของแต่ละขั้นอยู่ในกล่อง Node / Input / Output ต้นข้อนั้น
+
 ---
 
 ## 2. ขั้นที่ 1 — UWB วัดระยะถึงผู้ใช้
@@ -208,12 +238,24 @@ $$d_i = \lVert \mathbf{p} - \mathbf{a}_i \rVert + 0.02 + n_i, \qquad n_i \sim \m
 
 $$2(x_i - x_0)\,p_x + 2(y_i - y_0)\,p_y = d_0^2 - d_i^2 - x_0^2 + x_i^2 - y_0^2 + y_i^2, \qquad i = 1,2,3$$
 
+ที่มา: anchor ตัวที่ $i$ ให้สมการวงกลม 1 วง
+
+$$(p_x - x_i)^2 + (p_y - y_i)^2 = d_i^2$$
+
+กระจายแล้วลบสมการของ anchor 0 ออกจากของ anchor $i$ พจน์ $p_x^2 + p_y^2$ หายไป เหลือสมการเชิงเส้นในรูปสมการ 2 ทำแบบนี้กับ $i = 1, 2, 3$ ได้ 3 แถวของ $A\mathbf{p} = \mathbf{b}$
+
 - หมายความว่า: anchor แต่ละตัวรู้แค่ระยะ ผู้ใช้จึงอยู่ที่ไหนก็ได้บนวงกลมรัศมี $d_i$ เอาสมการวงกลมของ anchor 0 ไปลบกับอีก 3 ตัว พจน์กำลังสองของ $p$ หักล้างกัน เหลือสมการเส้นตรง 3 สมการ
 - สื่อถึงอะไร: จุดที่วงกลมทุกวงตัดกันคือตำแหน่งผู้ใช้
 
 **สมการ 3: แก้หาตำแหน่งผู้ใช้ (least squares)**
 
 $$A\,\mathbf{p} = \mathbf{b} \quad\Rightarrow\quad \mathbf{p} = (A^{\mathsf T}A)^{-1}A^{\mathsf T}\mathbf{b}$$
+
+ที่มา: least squares หา $\mathbf{p}$ ที่ทำให้ผลรวมกำลังสองของ residual ต่ำสุด
+
+$$\min_{\mathbf{p}} \lVert A\mathbf{p} - \mathbf{b} \rVert^2 \quad\Rightarrow\quad \frac{\partial}{\partial \mathbf{p}} = 2A^{\mathsf T}(A\mathbf{p} - \mathbf{b}) = 0 \quad\Rightarrow\quad A^{\mathsf T}A\,\mathbf{p} = A^{\mathsf T}\mathbf{b}$$
+
+$A^{\mathsf T}A$ เป็นเมทริกซ์ 2×2 ที่ invert ได้เมื่อ anchor ไม่อยู่บนเส้นตรงเดียวกัน
 
 - หมายความว่า: มี 3 สมการแต่ตัวแปรแค่ 2 ตัว ($p_x, p_y$) และทุกสมการมี noise จึงไม่มีจุดที่ตรงทุกสมการพอดี least squares เลือกจุดที่ผิดรวมน้อยที่สุด
 - ทำไม anchor 4 ตัว: สมการเกินจำนวนตัวแปร ช่วยเฉลี่ย noise และวาง anchor ที่ 4 มุมรถให้ห่างกันมากที่สุด ทำให้ $A$ ไม่เกือบ singular (condition ดี)
@@ -222,12 +264,14 @@ $$A\,\mathbf{p} = \mathbf{b} \quad\Rightarrow\quad \mathbf{p} = (A^{\mathsf T}A)
 
 $$\mathbf{z} = \mathbf{c} + R(\psi)\,\mathbf{p}$$
 
+ที่มา: เป็นการแปลงพิกัด 2D ปกติ หมุนด้วย $R(\psi) = \begin{bmatrix} \cos\psi & -\sin\psi \\ \sin\psi & \cos\psi \end{bmatrix}$ แล้วเลื่อนด้วยตำแหน่งรถ
+
 - หมายความว่า: $\mathbf{p}$ วัดเทียบกับตัวรถ แปลงเป็นพิกัด `odom` ซึ่งอยู่นิ่ง โดยหมุนด้วยมุมรถ $\psi$ แล้วบวกตำแหน่งรถ $\mathbf{c}$ (อ่านจาก TF `odom → base_link`)
 - ทำไมต้องแปลง: ในพิกัดรถ ผู้ใช้ที่ยืนนิ่งจะดูเหมือนเหวี่ยงไปทั้งตัวทุกครั้งที่รถเลี้ยว Kalman จะแยกไม่ออกว่าผู้ใช้ขยับหรือรถขยับ ในพิกัด odom ผู้ใช้ขยับแค่ ~0.03 m ต่อรอบ
 
 | ตัวแปร | ความหมาย | ค่า |
 |---|---|---|
-| `(x_i, y_i)` | ตำแหน่ง anchor ตัวที่ i | ตาม 4.2 |
+| `(x_i, y_i)` | ตำแหน่ง anchor ตัวที่ i | ตามข้อ 2 |
 | `A` (3×2), `b` (3×1) | เมทริกซ์และ vector ของระบบสมการ | สร้างจาก `ANCHORS` และ `d_i` |
 | `p` | ตำแหน่งผู้ใช้ในพิกัดรถ | ผลคำนวณ |
 | `z` | ตำแหน่งผู้ใช้ในพิกัด `odom` (เข้า Kalman) | ผลคำนวณ |
@@ -266,6 +310,14 @@ $$P^- = P + Q$$
 
 $$K = \frac{P^-}{P^- + R}$$
 
+ที่มา: ค่า $K$ ตอนนิ่งได้จากให้ $P$ ไม่เปลี่ยนระหว่างรอบ แทน $P = (1-K)P^-$ และ $P^- = P + Q$ ได้สมการกำลังสอง
+
+$$(P^-)^2 - Q\,P^- - QR = 0 \quad\Rightarrow\quad P^- = \frac{Q + \sqrt{Q^2 + 4QR}}{2} = \frac{0.005 + \sqrt{0.005^2 + 4(0.005)(0.3)}}{2} = 0.0413$$
+
+$$K = \frac{0.0413}{0.0413 + 0.3} = 0.121$$
+
+ค่า $K$ จึงขึ้นกับอัตราส่วน $Q/R$ เท่านั้น การจูน $Q$ ก็คือการเลือกว่าจะเชื่อค่าใหม่กี่ % ต่อรอบ
+
 - หมายความว่า: $K$ อยู่ระหว่าง 0 ถึง 1 ถ้าเรามั่นใจค่าเดิม ($P^-$ เล็ก) หรือเซนเซอร์ noise มาก ($R$ ใหญ่) $K$ จะเล็ก คือไม่ค่อยเชื่อค่าใหม่
 - ทำไม R = 0.3: เป็น noise ของตำแหน่งหลัง trilateration (σ ระยะ 0.08 m ถูกขยายเป็น ~0.3 m ด้านข้างที่ระยะ 3 m เพราะ anchor ห่างกันแค่ 0.46–0.64 m) วัดจากการจำลอง ไม่ได้จูน
 - ตัวอย่าง: ตอนนิ่ง $P^- = 0.041$ → $K = 0.041 / 0.341 = 0.12$ เชื่อค่าใหม่ 12 %
@@ -273,6 +325,12 @@ $$K = \frac{P^-}{P^- + R}$$
 **สมการ 7: update: ขยับค่าประมาณเข้าหาค่าที่วัด**
 
 $$\hat{\mathbf{p}} \leftarrow \hat{\mathbf{p}} + K(\mathbf{z} - \hat{\mathbf{p}}) \qquad P \leftarrow (1 - K)\,P^-$$
+
+ที่มา ของระยะตามหลัง: ถ้าผู้ใช้เดินความเร็วคงที่ $u$ ตำแหน่งจริงขยับ $u\Delta t$ ต่อรอบ ตอนนิ่ง error $e$ ต้องคงที่ คือส่วนที่ filter ไล่ทันต่อรอบ ($Ke$) เท่ากับส่วนที่ผู้ใช้เดินหนีไป
+
+$$e_{ss} = \frac{(1-K)\,u\,\Delta t}{K} = \frac{0.88 \times 0.6 \times 0.05}{0.12} = 0.22 \text{ m}$$
+
+ตรงกับที่วัดได้ใน Gazebo (ตามหลัง ~0.23 m) นี่คือราคาของการกรอง ถ้าเพิ่ม $Q$ ระยะนี้ลด แต่ noise ผ่านมามากขึ้น
 
 - หมายความว่า: ขยับค่าเดิมเข้าหาค่าใหม่เป็นสัดส่วน $K$ ของส่วนต่าง แล้วความไม่แน่นอนลดลง
 - ตัวอย่าง: $\hat p = 3.00$ m วัดได้ $z = 3.20$ m (noise ดีด 0.2 m) → $\hat p = 3.00 + 0.12 \times 0.20 = 3.024$ m ขยับแค่ 2.4 cm แลกกับตามหลังจริง ~0.2 m ตอนผู้ใช้เดิน 0.6 m/s
@@ -401,6 +459,12 @@ $$\hat{\mathbf{p}} \leftarrow \hat{\mathbf{p}} + K(\mathbf{z} - \hat{\mathbf{p}}
 
 $$v = \min\big(0.8,\ 0.6\,(L - 1.0)\big)\cdot\max(0,\ \cos\alpha) \qquad (v = 0 \text{ if } L - 1.0 \le 0.15)$$
 
+ที่มา: ถ้าผู้ใช้เดินความเร็ว $u$ ระยะตามรอยทางเปลี่ยนตาม $\dot L = u - v = u - 0.6(L - 1)$ เป็นระบบอันดับ 1
+
+$$L(t) \to 1 + \frac{u}{0.6}, \qquad \tau = \frac{1}{0.6} = 1.7 \text{ s}$$
+
+ที่ $u = 0.6$ m/s ระยะคงที่คือ 2 m และเข้าใกล้ค่านี้ด้วย time constant 1.7 s ส่วน $\max(0, \cos\alpha)$ ทำให้ $v$ เป็น 0 เมื่อเป้าอยู่ด้านข้างหรือด้านหลัง ($|\alpha| \ge 90°$) รถจึงหมุนก่อนแล้วค่อยวิ่ง
+
 - หมายความว่า: ยิ่งห่างเกิน 1 m (วัดตามรอยทาง $L$) ยิ่งวิ่งเร็ว เร็วสุด 0.8 m/s และถ้า carrot อยู่ข้างหรือหลังรถ ($\cos\alpha \le 0$) ให้หยุดเดินหน้า หมุนอย่างเดียว
 - ทำไม 0.6: ผู้ใช้เดิน 0.6 m/s รถต้องวิ่ง 0.6 m/s เท่ากัน → $0.6(L-1) = 0.6$ → รถจะตามห่าง $L = 2$ m ขณะเดิน (P ไม่มี I จึงห่างค้าง) ระยะที่ห่างค้างนี้เผื่อเป็นระยะเบรกตอนผู้ใช้หยุด
 - ถ้า gain สูงกว่านี้ รถชนเพดาน 0.8 m/s ตลอดเวลา ค่านี้เลือกด้วยมือแล้วทดสอบใน Gazebo
@@ -410,6 +474,12 @@ $$v = \min\big(0.8,\ 0.6\,(L - 1.0)\big)\cdot\max(0,\ \cos\alpha) \qquad (v = 0 
 
 $$\omega = 1.5\,\alpha \qquad |\omega| \le 1.2 \text{ rad/s}$$
 
+ที่มา: ถ้า carrot อยู่นิ่ง มุมของ carrot ลดลงเท่าที่รถหมุน $\dot\alpha \approx -\omega = -1.5\alpha$ ได้
+
+$$\alpha(t) = \alpha_0\,e^{-1.5t}$$
+
+ลู่เข้าแบบ exponential ไม่ overshoot และมุมเหลือ 5 % ใน $3/1.5 = 2$ s
+
 - หมายความว่า: carrot เยื้องจากหน้ารถเท่าไร ก็เลี้ยวเข้าหาเป็นสัดส่วนเท่านั้น มุมจะลดลงแบบ exponential ด้วย time constant $1/1.5 \approx 0.67$ s ไม่ overshoot
 - ทำไม 1.5: เร็วพอที่จะหันทันโค้งหัวชั้นวาง แต่ไม่แรงจนกระตุกตาม noise ของ crumb เลือกด้วยมือ แล้ว LQR (ข้อ 7.2) ยืนยันว่าใกล้ค่าที่เหมาะที่สุด
 - ทำไม carrot 0.8 m: ใกล้กว่านี้รถเลี้ยวตาม noise ของ crumb แต่ละอัน ไกลกว่านี้รถตัดมุมเข้าหัวชั้นวาง
@@ -417,6 +487,12 @@ $$\omega = 1.5\,\alpha \qquad |\omega| \le 1.2 \text{ rad/s}$$
 **สมการ 10: ชะลอก่อนเข้าโค้ง**
 
 $$v \le \frac{0.8}{\kappa}, \qquad \kappa = \frac{2\,|y|}{d^2}$$
+
+ที่มา: รถ differential drive วิ่งได้แค่ส่วนโค้งของวงกลม วงกลมที่ผ่านรถ (จุดกำเนิด หัวรถชี้ +x) และผ่านจุด $(x, y)$ มีรัศมี $R$ ที่
+
+$$x^2 + (R - |y|)^2 = R^2 \quad\Rightarrow\quad x^2 + y^2 = 2R|y| \quad\Rightarrow\quad \kappa = \frac{1}{R} = \frac{2|y|}{d^2}$$
+
+ตามโค้งนี้ด้วยความเร็ว $v$ ต้องเลี้ยว $\omega = v\kappa$ ให้ $v\kappa \le 0.8$ จึงได้สมการ 10
 
 - หมายความว่า: $\kappa$ คือความโค้งของทางไปยังจุดข้างหน้า (1/รัศมี) คิดจากจุดบนเส้นทางที่ 0.8 และ 1.6 m ($y$ คือระยะข้างของจุดในพิกัดรถ $d$ คือระยะถึงจุด)
 - ยิ่งโค้งมากยิ่งต้องช้า ให้ความเร็วเลี้ยวที่ใช้ตามโค้ง $v\kappa$ ไม่เกิน 0.8 rad/s
@@ -426,6 +502,10 @@ $$v \le \frac{0.8}{\kappa}, \qquad \kappa = \frac{2\,|y|}{d^2}$$
 
 $$v \le \sqrt{2 \cdot 0.5 \cdot (d - 1.1)}$$
 
+ที่มา: เบรกด้วยความหน่วงคงที่ $a$ จากความเร็ว $v$ ใช้ระยะ $v^2/2a$ ต้องหยุดให้ได้ก่อนระยะเหลือ 1.1 m
+
+$$\frac{v^2}{2a} \le d - 1.1 \quad\Rightarrow\quad v \le \sqrt{2a\,(d - 1.1)}$$
+
 - หมายความว่า: มาจาก $v^2 = 2as$ ถ้าเบรกที่ 0.5 m/s² ต้องหยุดได้ก่อนเหลือระยะตรง 1.1 m
 - ทำไมต้องมี: หลังเลี้ยวโค้ง รอยทาง $L$ ยาวกว่าระยะตรง $d$ มาก สมการ 8 อย่างเดียวจะสั่งเร็วพุ่งเข้าหาผู้ใช้
 - ทำไม 0.5 m/s²: ครึ่งหนึ่งของที่ล้อเบรกได้จริง (1.0 m/s²) เผื่อไว้
@@ -433,6 +513,8 @@ $$v \le \sqrt{2 \cdot 0.5 \cdot (d - 1.1)}$$
 **สมการ 12: หยุดและออกตัวแบบ hysteresis**
 
 $$\text{stop if } d < 1.2 \text{ m}, \qquad \text{go again if } d > 1.6 \text{ m}$$
+
+ที่มา: noise ของ $d$ มีขนาด ~0.17 m (rms หลัง Kalman) ช่องระหว่างเกณฑ์ต้องกว้างกว่านี้หลายเท่า 0.4 m คือประมาณ 2.4σ โอกาสที่ noise ตัวเดียวจะพาข้ามทั้งช่องจึงต่ำ
 
 - หมายความว่า: ใช้ 2 เกณฑ์แยกกัน ไม่ใช้เกณฑ์เดียว
 - ทำไม: ถ้าใช้ 1.2 m อย่างเดียว ตอนผู้ใช้ยืนอยู่แถว 1.2 m noise จะทำให้รถหยุด-ออก-หยุดรัว ๆ ช่องว่าง 0.4 m ใหญ่กว่า noise (~0.17 m) พอ
@@ -478,6 +560,12 @@ gain P (`kp_linear` 0.6, `kp_heading` 1.5, `lookahead` 0.8) เลือกด�
 
 $$\alpha \approx -\frac{e_{lat}}{L} - e_{head} \quad\Rightarrow\quad \omega = k_p\,\alpha = -\underbrace{\left[\tfrac{k_p}{L},\ k_p\right]}_{K_P}\begin{bmatrix} e_{lat} \\ e_{head} \end{bmatrix}, \qquad K_P = \left[\tfrac{1.5}{0.8},\ 1.5\right] = [1.88,\ 1.50]$$
 
+ที่มา: วาง carrot ที่ระยะ $L$ บนรอยทางตรง ในพิกัดรถ carrot อยู่ที่ $(L, -e_{lat})$ หมุนด้วย $-e_{head}$ ถ้ามุมเล็ก
+
+$$\alpha = \operatorname{atan2}(t_y, t_x) \approx \frac{-e_{lat} - L\,e_{head}}{L} = -\frac{e_{lat}}{L} - e_{head}$$
+
+แทนใน $\omega = 1.5\alpha$ ได้สมการ 13
+
 - หมายความว่า: ถ้ารอยทางตรงและ error เล็ก การเล็ง carrot ข้างหน้า $L = 0.8$ m เทียบเท่ากับการคูณ error 2 ตัว (เยื้องข้าง $e_{lat}$, หันเอียง $e_{head}$) ด้วย gain
 - สื่อถึงอะไร: เอา gain ของ P ไปเทียบกับ gain ที่ LQR คำนวณ "อย่างเหมาะที่สุด" ได้ตรง ๆ
 
@@ -486,6 +574,12 @@ $$\alpha \approx -\frac{e_{lat}}{L} - e_{head} \quad\Rightarrow\quad \omega = k_
 **สมการ 14: model ของ error เทียบกับรอยทาง**
 
 $$\begin{bmatrix} e_{lat} \\ e_{head} \end{bmatrix}_{k+1} = \underbrace{\begin{bmatrix} 1 & \Delta t\,v \\ 0 & 1 \end{bmatrix}}_{A(v)}\begin{bmatrix} e_{lat} \\ e_{head} \end{bmatrix}_k + \underbrace{\begin{bmatrix} 0 \\ \Delta t \end{bmatrix}}_{B} u_k, \qquad u = \omega - v\kappa$$
+
+ที่มา: จาก unicycle model (สมการ 24) วัดเทียบกับรอยทาง
+
+$$\dot e_{lat} = v\sin e_{head} \approx v\,e_{head}, \qquad \dot e_{head} = \omega - v\kappa = u$$
+
+discretize ด้วย Euler ที่ $\Delta t = 0.05$ s ได้ $A(v)$ และ $B$
 
 - หมายความว่า: ถ้ารถหันเอียง ($e_{head}$) แล้ววิ่งต่อ มันจะเยื้องออกจากรอยทางมากขึ้นตามความเร็ว $u$ คือการเลี้ยวส่วนที่เกินจากที่รอยทางเลี้ยวเองอยู่แล้ว ($v\kappa$)
 
@@ -502,6 +596,12 @@ $$J = \sum_k \left( q_{lat}\,e_{lat}^2 + q_{head}\,e_{head}^2 + r\,u^2 \right)$$
 $$P = A^{\mathsf T}PA - A^{\mathsf T}PB\,(R + B^{\mathsf T}PB)^{-1}B^{\mathsf T}PA \qquad K = (R + B^{\mathsf T}PB)^{-1}B^{\mathsf T}PA$$
 
 $$\omega = v\kappa - K(v)\begin{bmatrix} e_{lat} \\ e_{head} \end{bmatrix}$$
+
+ที่มาของdamping: ใส่ $u = -K\mathbf{e}$ ในสมการ 14 (แบบต่อเนื่อง) ได้ระบบอันดับ 2
+
+$$s^2 + K_{head}\,s + v\,K_{lat} = 0 \quad\Rightarrow\quad \omega_n = \sqrt{v\,K_{lat}}, \qquad \zeta = \frac{K_{head}}{2\sqrt{v\,K_{lat}}}$$
+
+P ใช้ $K_{head} = 1.5$ คงที่ ที่ $v = 0.8$ ได้ $\zeta = 1.5 / (2\sqrt{0.8 \times 1.88}) = 0.61$ ยิ่งเร็วยิ่ง damping ต่ำ ส่วน LQR เพิ่ม $K_{head}$ ตามความเร็ว จึงรักษา $\zeta \ge 0.82$ ได้ ตัวเลขนี้คือเหตุผลในตารางเทียบ gain ด้านล่าง
 
 - หมายความว่า: แก้สมการ Riccati (ด้วย `scipy solve_discrete_are`) ได้ $K$ ที่ทำให้ $J$ ต่ำสุด เพราะ $A$ มี $v$ อยู่ข้างใน จึงคำนวณ $K$ ไว้ล่วงหน้าที่ 15 ความเร็ว (0.1–0.8 m/s) แล้วเลือกตามความเร็วจริง (gain scheduling)
 - ผล: $K$ ที่ได้ใกล้กับ $K_P$ ของสมการ 13 มาก (ตารางด้านล่าง) แปลว่า P ที่จูนด้วยมือเกือบเหมาะที่สุดแล้ว
@@ -628,11 +728,13 @@ $$0 \le v[k] \le v_{limit}[k], \quad |\omega[k]| \le 1.2, \quad \Delta v \le 1.0
 > Output: `/cmd_vel_raw` (`geometry_msgs/Twist`, 20 Hz) → ขั้น 8  
 > ไฟล์: [`follow_me_breadcrumb_node.py`](packages/smart_cart_behaviour/smart_cart_behaviour/follow_me_breadcrumb_node.py)
 
-ใช้ `r_front` จาก 3.5 ผสมคำสั่งจาก 3.6 กับการหลบ
+ใช้ `r_front` จากขั้น 4 ผสมคำสั่งจากขั้น 6 กับการหลบ
 
 **สมการ 20: น้ำหนักของการหลบ**
 
 $$\lambda = 1 - \frac{r_{front} - 0.6}{0.4} \qquad (0.6 \le r_{front} < 1.0)$$
+
+ที่มา: ระยะเบรกจาก 0.8 m/s ที่ 1.0 m/s² คือ $0.8^2 / (2 \times 1.0) = 0.32$ m เริ่มชะลอที่ 1.0 m จึงเหลือที่ว่างพอ ส่วน 0.6 m เป็นระยะที่ลองใน Gazebo แล้วรถยังหมุนหลบอยู่กับที่ได้โดยไม่แตะของ
 
 - หมายความว่า: ของข้างหน้าอยู่ไกล 1.0 m → $\lambda = 0$ (ขับปกติ) ใกล้เข้ามาถึง 0.6 m → $\lambda = 1$ (หลบเต็มที่) ระหว่างนั้นเพิ่มแบบเส้นตรง
 - ทำไม 1.0 / 0.6 m: ที่ 0.8 m/s รถเบรกจาก 1.0 m ทันสบาย ส่วน 0.6 m เป็นระยะที่ยังหมุนหลบได้โดยมุมรถไม่ชน จูนจากการทดลองใน Gazebo
@@ -640,6 +742,8 @@ $$\lambda = 1 - \frac{r_{front} - 0.6}{0.4} \qquad (0.6 \le r_{front} < 1.0)$$
 **สมการ 21: ผสมคำสั่งปกติกับการหลบ**
 
 $$v' = (1 - \lambda)\,v \qquad \omega' = (1 - \lambda)\,\omega + 1.8\,\lambda\,s$$
+
+ที่มา: เป็นการผสมเชิงเส้นของคำสั่ง 2 ชุด (blending) ที่ $\lambda = 0$ ได้คำสั่งจาก controller ล้วน ที่ $\lambda = 1$ ได้คำสั่งหลบล้วน ($v' = 0$, $\omega' = 1.8s$) ไม่มีจุดที่คำสั่งกระโดด เพราะ $\lambda$ ต่อเนื่องตาม $r_{front}$
 
 - หมายความว่า: ยิ่งของใกล้ ยิ่งช้าลง และยิ่งเลี้ยวไปฝั่ง $s$ (+1 ซ้าย, −1 ขวา ตามฝั่งที่รอยทางไป) มากขึ้น
 - ทำไม 1.8 rad/s: แรงพอที่จะหันหัวพ้นของภายใน ~0.5 s ที่ $\lambda = 1$ จูนจากการทดลอง
@@ -708,6 +812,8 @@ $$v_{out} = k(r)\,v' \qquad \omega_{out} = k(r)\,\omega'$$
 
 $$k(r) = \begin{cases} 1.0 & r \ge 1.50 \text{ m} \\ 0.8 & 0.80 \le r < 1.50 \text{ m} \\ 0.5 & 0.40 \le r < 0.80 \text{ m} \\ \text{no forward motion} & r < 0.40 \text{ m} \end{cases}$$
 
+ที่มา ของขอบโซน: ระยะเบรกที่ความเร็วสูงสุด 0.8 m/s คือ 0.32 m (ที่ 1.0 m/s²) โซนห้ามเดินหน้า 0.40 m จึงยังมีที่เหลือ 8 cm แม้ controller จะสั่งเต็มความเร็วจนถึงขอบโซน ส่วนโซน 0.8 และ 1.5 m ลดความเร็วล่วงหน้า ให้ระยะเบรกจริงสั้นลงเหลือ $0.4^2/2 = 0.08$ m และ $0.64^2/2 = 0.20$ m
+
 - หมายความว่า: $r$ คือระยะของที่ใกล้ที่สุดจากเซนเซอร์ทุกตัว (LiDAR หน้า ±45° และ ultrasonic) ยิ่งใกล้ ยิ่งปล่อยความเร็วผ่านน้อย ต่ำกว่า 0.40 m ห้ามเดินหน้า แต่ยังหมุนและถอยได้
 - สื่อถึงอะไร: ชั้นนี้ลดความเร็วได้อย่างเดียว ไม่เลี้ยวเอง ถ้า controller มีบั๊ก รถก็ยังไม่ชน
 - ทำไมค่านี้: เป็นค่าเผื่อความปลอดภัย (safety) ไม่ได้จูนจากผลทดสอบ 0.40 m คือระยะที่ความเร็ว 0.8 m/s × 50 % เบรกที่ 1 m/s² ยังหยุดทัน
@@ -756,6 +862,8 @@ $$\dot{x} = v\cos\psi \qquad \dot{y} = v\sin\psi \qquad \dot{\psi} = \omega$$
 **สมการ 25: แปลงคำสั่งเป็นความเร็วล้อ**
 
 $$\omega_{left} = \frac{v - \omega\,b/2}{r} \qquad \omega_{right} = \frac{v + \omega\,b/2}{r}$$
+
+ที่มา: จุดกึ่งกลางล้อซ้ายและขวาอยู่ห่างแกนกลาง $b/2$ ความเร็วที่ล้อแต่ละข้างคือ $v \mp \omega\,b/2$ หารด้วยรัศมีล้อ $r$ ได้ความเร็วเชิงมุมของล้อ
 
 - หมายความว่า: จะเลี้ยวซ้ายต้องให้ล้อขวาหมุนเร็วกว่าล้อซ้าย ส่วนต่างขึ้นกับความกว้างรถ $b$
 - ตัวอย่าง: $v = 0.6,\ \omega = 0.8$ → ล้อซ้าย 5.12 rad/s ล้อขวา 10.88 rad/s รัศมีโค้ง $v/\omega = 0.75$ m
@@ -1032,64 +1140,153 @@ IMU orientation (IMU จริงไม่มี magnetometer จะ drift) แ�
 
 ## 15. ผลการทดสอบ
 
-ทดสอบใน Gazebo แบบ headless ด้วยสคริปต์ใน [`scripts/experiments/`](scripts/experiments/) วัดทุกค่าจาก ground truth ของ Gazebo (ไม่ใช่ odom ของรถ) ตามทัน = หยุดห่างผู้ใช้ไม่เกิน 1.6 m ระยะชั้นวางวัดจากขอบรถ
+### 15.1 วิธีทดสอบและตัวชี้วัด
 
-```bash
-python3 scripts/experiments/compare_followers.py breadcrumb mpc --route tight --no-random
-python3 scripts/experiments/summon_test.py other_aisle --launch localization:=ekf
-```
+ทุกการทดสอบรันใน Gazebo แบบ headless ด้วยสคริปต์ใน [`scripts/experiments/`](scripts/experiments/) แต่ละรอบเปิด sim ใหม่ ผู้ใช้เดินตาม waypoint ที่กำหนดไว้ และวัดทุกค่าจาก ground truth ของ Gazebo (`/person/ground_truth`, `/smart_cart/ground_truth`) ไม่ใช้ odom ของรถ เพราะ odom มี error สะสม
 
-| การทดสอบ | ผล |
-|---|---|
-| FOLLOW ฉาก `crossing` (คนเดินตัดหน้า) | 5/5 ไม่ชน ใกล้คนอื่นสุด 0.49–0.67 m |
-| FOLLOW ฉาก `uturn` / `tight` (เลี้ยวรอบหัวชั้นวาง) | ตามทันทุกรอบ ยกเว้น `tight` 1 รอบที่หยุดห่าง 1.61 m (เกินเกณฑ์ 1 cm) ไม่ชนเลย |
-| breadcrumb vs direct (`tight`) | direct ชนหัวชั้นวาง 1.1 s · breadcrumb ห่าง ≥ 0.28 m |
-| P vs LQR vs MPC (`tight`) | ตามทันทุกรอบ ใกล้ชั้นวางสุด P 0.20–0.23 · LQR 0.11–0.19 · MPC 0.01–0.29 m |
-| UWB หายตรงหัวมุม | 3 s: ตามทัน 2/2 · 4 s: ไม่ทัน 0/2 (ไม่ชน) |
-| UWB ถูกชั้นวางบัง (NLOS 0.3 m) | ตามทันทั้ง breadcrumb และ mpc |
-| ผู้ใช้เดินกลับหลังผ่านรถ (`walkback`) | ตามทัน รถหมุนกลับแล้วตาม |
-| STOP / FOLLOW / IDLE | STOP → `/cmd_vel` = 0 ภายใน 1 ms |
-| `navigation_node` ล่ม | follower หยุดเองภายใน 1.3 s |
-| SUMMON 7 ฉาก × (wheel, EKF) | 14/14 ไม่แตะชั้นวาง ช้าสุด 58 s |
-| IMU + EKF | error ตำแหน่งหลังวิ่ง 19 m: 1.82 → 0.02 m |
-| Unit test | 65 ข้อ `colcon test` ผ่านหมด |
+| ตัวชี้วัด | นิยาม | เกณฑ์ |
+|---|---|---|
+| ตามทัน | ระยะกลางรถถึงกลางตัวผู้ใช้ $d_{stop} = \lVert \mathbf{c} - \mathbf{p} \rVert$ หลังผู้ใช้หยุดและรถหยุดแล้ว | $d_{stop} \le 1.6$ m (เท่ากับเกณฑ์ออกตัว `close_exit`) |
+| ใกล้ชั้นวางสุด | $\min_t$ ของระยะจากขอบรถ (สี่เหลี่ยม 0.70 × 0.50 m) ถึงขอบชั้นวาง ตลอดรอบ | > 0 m คือไม่แตะ ถ้าเป็น 0 รายงานเวลาที่แตะด้วย |
+| ใกล้คนอื่นสุด / ใกล้ผู้ใช้สุด | $\min_t$ ของระยะจากขอบรถถึงขอบตัวคน (คนเป็นวงกลมรัศมี 0.22 m) | > 0 m คือไม่ชน |
+| ความนุ่มของการเลี้ยว | $\lvert d\omega/dt \rvert$ (rad/s²) จากคำสั่ง ω ที่ส่งออกทุก 0.05 s วัดใน [`mpc_offline.py`](scripts/experiments/mpc_offline.py) | ยิ่งน้อยยิ่งนุ่ม ใช้เทียบ controller |
+| error ตำแหน่งรถ | ระยะระหว่าง odom ของรถกับ ground truth ตอนจบ และค่า RMS ตลอดทาง | ใช้เทียบ wheel odom กับ EKF |
 
-ตารางผลทุกรอบ รูปเส้นทาง และการทดลองเรื่องตำแหน่งเซนเซอร์ อยู่ใน [docs/README_full.md ข้อ 6](docs/README_full.md#6-ผลการทดสอบ)
+ฉากที่ใช้ใน FOLLOW
+
+| ฉาก | ผู้ใช้เดินอย่างไร | ทดสอบอะไร |
+|---|---|---|
+| `uturn` | เลี้ยวเข้าช่องกว้าง 1.5 m ระหว่างชั้นวาง แล้วย้อนกลับ เลี้ยวห่างหัวชั้นวาง 0.75 m | เลี้ยวโค้งกว้าง |
+| `tight` | เหมือน `uturn` แต่เลี้ยวชิดหัวชั้นวาง 0.35 m และเดินกลับห่างชั้นวาง 0.47 m | มุมแคบ ฉากที่ยากที่สุด |
+| `crossing` | เดินตรง มีคนเดินสุ่มตัดระหว่างผู้ใช้กับรถ | แยกคนกับชั้นวาง การชะลอและรอ |
+| `walkback` | เดินออกไป 4 m แล้วหันกลับเดินสวนข้างรถ (ห่าง 0.5 m) | ผู้ใช้อยู่ข้างหลังรถ |
+
+ข้อจำกัดของผลทั้งหมด: ฉากละ 1–5 รอบ ตัวเลขบอกแนวโน้มได้ แต่ไม่พอทดสอบความต่างเล็ก ๆ ทางสถิติ
+
+### 15.2 ตามรอยทางเทียบกับวิ่งตรงเข้าหาผู้ใช้
+
+| ฉาก | วัด | เทียบกับ | รอบ |
+|---|---|---|---|
+| `tight`, ไม่มีคนเดินสุ่ม | ใกล้ชั้นวางสุด, เวลาที่แตะ | `follower:=direct` (ω = 0.6θ วิ่งตรงเข้าหาผู้ใช้) | 1 ต่อแบบ |
+
+| follower | ใกล้ชั้นวางสุด | แตะชั้นวาง |
+|---|---|---|
+| direct | 0 m | 1.1 s |
+| breadcrumb (P) | 0.28 m | ไม่แตะ |
 
 <p align="center"><img src="docs/media/follower_compare_tight_norandom.png" width="820" alt="direct vs breadcrumb, tight corner"></p>
 
-*รูป: ทางจริงจาก Gazebo มองจากด้านบน เส้นประฟ้าคือผู้ใช้ เส้นส้มคือรถ ซ้าย: วิ่งตรงเข้าหาผู้ใช้ ตัดมุมชนหัวชั้นวาง · ขวา: ตามรอยทาง เลี้ยวตามทางที่ผู้ใช้เดิน ไม่ชน*
+*รูป: ทางจริงจาก Gazebo มองจากด้านบน เส้นประฟ้าคือผู้ใช้ เส้นส้มคือรถ ซ้าย: วิ่งตรงเข้าหาผู้ใช้ ตัดมุมชนหัวชั้นวาง ขวา: ตามรอยทาง เลี้ยวตามทางที่ผู้ใช้เดิน ไม่ชน*
 
----
+ผลนี้คือเหตุผลหลักที่ใช้ breadcrumb ในฉาก `uturn` ที่มุมกว้างกว่า ทั้งสองแบบผ่านโดยไม่ชน
 
-## 16. ผัง ROS 2 ทั้งระบบและหลักการที่ใช้
+### 15.3 FOLLOW ทุกฉาก (P-control)
 
-ภาพรวมของทุกขั้นด้านบนในผังเดียว (รายละเอียด topic ของแต่ละขั้นอยู่ในกล่อง ROS 2 ของขั้นนั้น)
+เกณฑ์ผ่าน: ตามทันและไม่ชนชั้นวาง คน หรือผู้ใช้
 
-<p align="center"><a href="Presentation/Smart_Cart_Architecture_A4.pdf"><img src="docs/media/architecture.png" width="900" alt="ROS 2 System Architecture"></a></p>
+| ฉาก | คนเดินสุ่ม | รอบ | ตามทัน | หยุดห่าง (m) | ใกล้ชั้นวางสุด (m) | ใกล้คนอื่นสุด (m) | ใกล้ผู้ใช้สุด (m) |
+|---|---|---|---|---|---|---|---|
+| crossing | มี | 5 | 5/5 | 1.05–1.21 | 0.28–0.46 | 0.49–0.67 | 0.48–0.64 |
+| tight | ไม่มี | 3 | 2/3 | 1.22–1.61 | 0.25–0.28 | — | 0.64–0.89 |
+| tight | มี | 1 | 1/1 | 1.20 | 0.22 | 1.19 | 0.62 |
+| uturn | ไม่มี | 2 | 2/2 | 1.11–1.13 | 0.22–0.23 | — | 0.54–0.56 |
+| uturn | มี | 1 | 1/1 | 1.18 | 0.16 | 0.43 | 0.60 |
+| walkback | ไม่มี | 1 | 1/1 | 1.25 | 0.54 | — | 0.59 |
 
-*รูป: node ทั้งหมดของระบบ กล่อง = node, เส้นเขียว = topic (จุดคือผู้ส่ง หัวลูกศรคือผู้รับ), เส้นประน้ำเงิน = service, กล่องพื้นเทา = มีเฉพาะใน sim*
+ไม่มีการชนเลยทุกรอบ รอบ `tight` ที่ไม่ผ่านหยุดห่าง 1.61 m เกินเกณฑ์ 1 cm เพราะรถยังชะลออยู่ตอนผ่านปลายชั้นวางเมื่อจบการทดสอบ
 
-| หลักการ | ใช้ตรงไหน | ทำไม |
+### 15.4 P เทียบกับ LQR และ MPC
+
+| ฉาก | วัด | เทียบกับ | รอบ |
+|---|---|---|---|
+| ทั้ง 4 ฉาก + UWB หาย 3 s + NLOS | ตามทัน, ใกล้ชั้นวางสุด, $\lvert d\omega/dt \rvert$ | P (ค่าเริ่มต้น) | 1–3 ต่อฉากต่อแบบ |
+
+| ฉาก | ตามทัน P · LQR · MPC | ใกล้ชั้นวางสุด P (m) | LQR (m) | MPC (m) |
+|---|---|---|---|---|
+| uturn | 3/3 · 1/1 · 1/1 | 0.14, 0.30, 0.33 | 0.30 | 0.23 |
+| tight | 2/2 · 3/3 · 3/3 | 0.20, 0.23 | 0.15, 0.19, 0.11 | 0.29, 0.20, 0.01 (แตะ 0.9 s) |
+| crossing (มีคนเดินสุ่ม) | 1/1 · — · 1/1 | 0.32 | — | 0.34 |
+| tight + UWB หาย 3 s | 1/1 · — · 1/1 | 0.28 | — | 0.28 |
+| tight + NLOS 0.3 m | 1/1 · — · 1/1 | 0.23 | — | 0.20 |
+| walkback | 1/1 · — · 1/1 | 0.54 | — | 0.72 |
+
+"—" คือไม่ได้รัน เกณฑ์ที่ใช้ตัดสินและเหตุผลที่เลือก P อยู่ใน[ข้อ 7.4](#74-เกณฑ์ที่ใช้เลือก-p-แทน-lqr-และ-mpc)
+
+### 15.5 สัญญาณ UWB หายและถูกบัง
+
+| การทดสอบ | ตั้งค่า | เทียบกับ | รอบ |
+|---|---|---|---|
+| UWB หาย | `--dropout 3` และ `4` ตัดสัญญาณตอนผู้ใช้เริ่มเลี้ยวอ้อมหัวชั้นวาง (`tight`) ผู้ใช้เดินต่อ | ฉาก `tight` ปกติ (ใกล้ชั้นวาง 0.20–0.28 m) | 2 ต่อค่า |
+| NLOS | `nlos:=0.3` ระยะของ anchor ที่ชั้นวางบังยาวขึ้น 0.3 m + \|N(0, 0.1²)\| | ฉาก `tight` ไม่มี NLOS | 1 ต่อ follower |
+
+| การทดสอบ | ตามทัน | หยุดห่าง (m) | ใกล้ชั้นวางสุด (m) |
+|---|---|---|---|
+| UWB หาย 3 s | 2/2 | 1.13, 1.45 | 0.17–0.22 |
+| UWB หาย 4 s | 0/2 | 1.83, 2.16 | 0.09–0.11 |
+| NLOS 0.3 m (P) | 1/1 | 1.08 | 0.23 |
+| NLOS 0.3 m (MPC) | 1/1 | 1.16 | 0.20 |
+
+หาย 4 s ไม่ชนแต่ตามไม่ทัน เพราะช่วงที่ไม่มีสัญญาณไม่มี crumb รอยทางจึงต่อเป็นเส้นตรงตัดมุม ลองรีเซ็ต Kalman ทันทีที่สัญญาณกลับมา ผลแย่ลงเป็น 0/4 จึงไม่ใช้ NLOS 0.3 m ให้ผลเท่ากับตอนไม่มี NLOS เพราะ Kalman และระยะวาง crumb 0.4 m กรอง bias ระดับนี้ได้ ค่าที่มากกว่า 0.3 m ยังไม่ได้ลอง
+
+### 15.6 โหมดและ watchdog
+
+วัดด้วย [`check_modes.py`](scripts/experiments/check_modes.py) และ unit test เกณฑ์คือรถต้องหยุดหรือไม่ขยับตามที่ออกแบบ
+
+| การทดสอบ | ผล |
+|---|---|
+| กด STOP ขณะรถวิ่ง 0.53 m/s | `/cmd_vel` = 0 ภายใน 1 ms และไม่ขยับตลอด 4 s ที่ผู้ใช้เดินออกไป |
+| กด FOLLOW อีกครั้ง | ตามทัน หยุดห่าง 1.13 m ภายใน 12 s |
+| กด IDLE | ไม่ขยับขณะผู้ใช้เดินออกไป 2.2 m |
+| kill `navigation_node` ระหว่าง FOLLOW | follower ส่ง 0 ภายใน 1.3 s รถไหลต่อ 0.17 m ระหว่างเบรกจาก 0.64 m/s |
+| LiDAR หยุดส่งเกิน 0.5 s (unit test) | รถหยุดนิ่ง ไม่หมุนและไม่ถอย |
+| LiDAR เห็นของที่ 0.3 m แต่ ultrasonic เห็นโล่ง (unit test) | ยังห้ามเดินหน้า |
+| unit test ทั้งหมด (`colcon test`) | 65 ข้อ ผ่านหมด |
+
+### 15.7 SUMMON ก่อนและหลังจูน
+
+วัดด้วย [`summon_test.py`](scripts/experiments/summon_test.py) กด SUMMON แล้วจับเวลาจนรถถึงระยะ 1.4 m (1.0 m + error ของ UWB) รัน 7 ฉาก ฉากละ 1 รอบ ทั้ง wheel odom และ EKF (14 รอบ) เทียบโค้ดก่อนและหลังแก้ 3 ข้อในข้อ 12 เกณฑ์ผ่านคือถึงผู้ใช้และไม่แตะชั้นวาง
+
+| ฉาก | รถ → ผู้ใช้ | ผ่านอะไร |
 |---|---|---|
-| Node = 1 หน้าที่ | estimation + control / safety / โหมด / จำลองเซนเซอร์ แยก node | เปลี่ยน follower ได้โดยไม่แตะ safety node หนึ่งล่ม อีกตัวยังหยุดรถได้ |
-| Topic | UWB, LiDAR, คำสั่งความเร็ว, โหมด | stream ต่อเนื่องที่ค่าใหม่ทับค่าเก่า ผู้ส่งไม่ต้องรอผู้รับ |
-| Service | `/nav/set_mode` | เปลี่ยนโหมดต้องรู้ทันทีว่าสำเร็จไหม และปฏิเสธได้ (FOLLOW ตอนไม่มี UWB) topic เดิมหายเงียบถ้าส่งก่อน discovery เสร็จ |
-| Action | ไม่ใช้ | เหมาะกับงานยาวที่มีจุดจบ การตามคนไม่มีจุดจบ |
-| Custom interface | `UwbRanges.msg`, `NavStatus.msg`, `SetMode.srv` | มี `header.stamp` ให้ Kalman กรองครั้งเดียวต่อค่าใหม่ ไม่ต้อง parse String |
-| Executor + timer | callback `/uwb/distances` ทำ trilateration + Kalman · control loop `create_timer(0.05)` | คำสั่งออก 20 Hz คงที่ single-threaded จึงไม่มี race condition |
-| Inheritance ของ node | LQR, MPC, SUMMON สืบทอดจาก breadcrumb | ใช้ Kalman, TF, กรอง LiDAR, watchdog ชุดเดียวกัน เทียบกันได้ยุติธรรม |
-| Parameter (YAML) | `config/follower.yaml` (wildcard `/**`), `SUMMON_TUNING`, `ekf.yaml` | จูนได้โดยไม่ build ใหม่ ปรับตอนรันด้วย `ros2 param set` |
-| URDF + TF2 | `robot_state_publisher`, `odom → base_link` | geometry อยู่ที่เดียว ใช้ทั้ง Gazebo, TF, RViz |
-| `use_sim_time` / `/clock` | ทุก node | timeout ไม่เพี้ยนเมื่อ Gazebo ช้ากว่าเวลาจริง |
-| ros2_control | `gz_ros2_control` → `controller_manager` → `diff_drive_controller` | แยก controller จาก hardware สลับไปบอร์ดจริงได้โดยเปลี่ยนแค่ hardware plugin |
-| Heartbeat / watchdog | `/nav/current_mode` ขาด 1.5 s, UWB หาย 1 s / 5 s, LiDAR เงียบ 0.5 s | node ล่มหรือเซนเซอร์เงียบต้องไม่ทำให้รถค้างคำสั่งเดิม |
-| Layered command | `/cmd_vel_raw` → safety → `/cmd_vel` | ชั้นสุดท้ายลดความเร็วได้อย่างเดียว กันบั๊กใน controller |
-| QoS | default (reliable, keep last 10) | เครื่องเดียว 10–20 Hz ไม่มีปัญหา ถ้าทำรถจริงผ่าน WiFi ควรใช้ `qos_profile_sensor_data` กับเซนเซอร์ |
+| `open` | (−8, 0) → (−4, 1.5) | ทางโล่ง |
+| `facing_away` | (−5, 0) หันหลัง → (−8.5, 1) | ผู้ใช้อยู่ข้างหลังรถ |
+| `behind_shelf` | (3.5, 0) → (3.5, 3) | ชั้นวาง 1 อัน |
+| `other_aisle` | (3.5, 3) → (3.5, −3) | ชั้นวาง 2 อัน |
+| `far` | (−4.5, 0) → (4.5, 3) | ไกล 9.5 m อ้อมชั้นวาง |
+| `nlos` | เหมือน `other_aisle` + `nlos:=0.3` | UWB ถูกบัง |
+| `crowded` | เหมือน `behind_shelf` + คนเดินสุ่ม 3 คน | คนเดินผ่าน |
+
+ค่าในตาราง: เวลา (s) / ระยะขอบรถถึงชั้นวางที่ใกล้สุด (m)
+
+| ฉาก | wheel ก่อนจูน | wheel หลังจูน | EKF ก่อนจูน | EKF หลังจูน |
+|---|---|---|---|---|
+| open | 8.8 / 1.35 | 9.6 / 1.43 | 9.7 / 1.33 | 10.4 / 1.39 |
+| facing_away | 8.9 / 1.08 | 9.8 / 1.12 | 9.2 / 1.19 | 8.8 / 1.14 |
+| behind_shelf | 28.9 / 0.14 | 30.1 / 0.18 | 28.4 / 0.15 | 30.0 / 0.17 |
+| other_aisle | 120.9 / 0.02 แตะ 0.8 s | 56.4 / 0.18 | 55.5 / 0.13 | 56.6 / 0.14 |
+| far | 31.2 / 0.08 | 27.3 / 0.33 | 116.3 / 0.04 แตะ 0.4 s | 27.7 / 0.36 |
+| nlos | 119.9 / 0.04 แตะ 0.2 s | 58.3 / 0.24 | 167.2 / 0.03 แตะ 0.8 s | 55.5 / 0.14 |
+| crowded | 30.1 / 0.17 | 30.1 / 0.18 | 29.2 / 0.16 | 29.6 / 0.19 |
+
+หลังจูนถึงผู้ใช้ 14/14 รอบ ไม่แตะชั้นวาง ช้าสุด 58 s ก่อนจูนแตะ 4 รอบ และฉากชั้นวาง 2 อันใช้เวลา 2–3 เท่า เพราะรถวนรอบชั้นวาง ทางที่วิ่งจริงยาวประมาณ 2.5 เท่าของเส้นตรง ซึ่งเป็นปกติของ Bug algorithm ที่ไม่มีแผนที่
+
+### 15.8 IMU + EKF เทียบกับ wheel odometry
+
+วัดด้วย [`measure_odom_drift.py`](scripts/experiments/measure_odom_drift.py) สั่งรถวิ่งชุดเดิมทุกรอบ (หมุนอยู่กับที่ 180° และ 360°, วิ่งตรง, วงกลมซ้ายขวา, S-curve, ถอยหลัง รวม 19.4 m ใน 37 s) แล้วเทียบ `/odom` (wheel) และ `/odometry/filtered` (EKF) กับ ground truth หลังจัดให้ตรงกันตอนเริ่ม
+
+| ชั้นขับล้อ / พื้น | wheel: ตอนจบ (ตำแหน่ง / มุม) | wheel: RMS | EKF: ตอนจบ | EKF: RMS |
+|---|---|---|---|---|
+| gz DiffDrive, μ = 1.0 | 1.82 m / 46.0° | 0.95 m | 0.02 m / 0.1° | 0.03 m |
+| gz DiffDrive, μ = 0.3 (พื้นลื่น) | 3.81 m / 90.9° | 1.96 m | 0.14 m / 2.0° | 0.09 m |
+| ros2_control, μ = 1.0 | 0.56 m / 116.5° | 0.37 m | 0.37 m / 0.4° | 0.10 m |
+
+error ของ wheel odom ส่วนใหญ่มาจากมุมที่ผิดตอนล้อลื่นขณะหมุนอยู่กับที่ แล้วลามเป็น error ตำแหน่ง EKF แก้มุมได้เกือบหมดเพราะเชื่อ gyro ตอนเลี้ยว (สมการ 28) error ที่เหลือใน ros2_control มาจากความเร็วเดินหน้าของล้อ ซึ่ง gyro ช่วยไม่ได้
+
+รายละเอียดทุกรอบ รูปเส้นทางเพิ่มเติม และการทดลองเรื่องตำแหน่งเซนเซอร์อยู่ใน [docs/README_full.md ข้อ 6](docs/README_full.md#6-ผลการทดสอบ)
 
 ---
 
-## 17. ข้อจำกัดที่รู้แล้ว
+## 16. ข้อจำกัดที่รู้แล้ว
 
 | ปัญหา | ผล | สิ่งที่ลองแล้ว / ทางแก้ต่อ |
 |---|---|---|
@@ -1105,75 +1302,29 @@ python3 scripts/experiments/summon_test.py other_aisle --launch localization:=ek
 
 ---
 
-## 18. ติดตั้งและรัน
+## 17. ติดตั้งและรัน
 
 ทดสอบกับ Ubuntu 24.04, ROS 2 Jazzy, Gazebo Harmonic, Python 3.12
 
-### 18.1 ติดตั้ง
-
 ```bash
-sudo apt update
-sudo apt install -y \
-  ros-jazzy-ros-gz ros-jazzy-xacro \
-  ros-jazzy-robot-state-publisher ros-jazzy-rviz2 \
+sudo apt install -y ros-jazzy-ros-gz ros-jazzy-xacro ros-jazzy-robot-state-publisher ros-jazzy-rviz2 \
   ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-gz-ros2-control \
-  ros-jazzy-robot-localization \
-  python3-numpy python3-scipy
-pip3 install --break-system-packages osqp    # ใช้เฉพาะ follower:=mpc
-```
+  ros-jazzy-robot-localization python3-numpy python3-scipy
+pip3 install --break-system-packages osqp          # ใช้เฉพาะ follower:=mpc
 
-ใช้ numpy จาก apt (1.x) เพราะ numpy 2.x ใช้กับ ROS 2 Jazzy ไม่ได้ `robot-localization` ใช้เฉพาะ `localization:=ekf` ส่วน ros2_control ใช้เฉพาะ `drive:=ros2_control`
-
-### 18.2 Build
-
-```bash
-git clone git@github.com:babyshark42/follow-me-robot.git
-cd follow-me-robot
+git clone https://github.com/babyshark42/follow-me-robot.git && cd follow-me-robot
 source /opt/ros/jazzy/setup.bash
-colcon build --base-paths packages --symlink-install
-source install/setup.bash
+colcon build --base-paths packages --symlink-install && source install/setup.bash
+
+ros2 launch smart_cart_behaviour start_all.launch.py      # terminal 1: Gazebo + ทุก node + RViz
+ros2 run smart_cart_behaviour teleop_person_node          # terminal 2: บังคับผู้ใช้ (WASD) และปุ่ม 1 STOP, 2 FOLLOW, 3 IDLE, 4 SUMMON
 ```
 
-ทุก terminal ใหม่ต้อง `source /opt/ros/jazzy/setup.bash` และ `source install/setup.bash` ก่อน
-
-### 18.3 เปิดระบบ
-
-```bash
-# terminal 1: Gazebo + ทุก node + RViz (รอ ~12 s จนขึ้น READY รถเริ่มที่ IDLE)
-ros2 launch smart_cart_behaviour start_all.launch.py
-
-# terminal 2: คีย์บอร์ดบังคับผู้ใช้ + ปุ่มรีโมต
-ros2 run smart_cart_behaviour teleop_person_node
-```
-
-| ปุ่ม | ทำอะไร |
-|---|---|
-| `W` `S` `A` `D` / `SPACE` | ผู้ใช้เดินหน้า ถอย หมุนซ้าย หมุนขวา / หยุด |
-| `+` `-` `R` | เพิ่ม ลด รีเซ็ตความเร็วผู้ใช้ |
-| `1` `2` `3` `4` | STOP, FOLLOW, IDLE, SUMMON |
-
-ขับรถเอง: `ros2 run smart_cart_behaviour cart_teleop_node` (เข้า MANUAL ให้เอง) · สั่งโหมดจาก terminal: `ros2 service call /nav/set_mode smart_cart_interfaces/srv/SetMode "{mode: FOLLOW}"`
-
-### 18.4 Launch argument ที่ใช้บ่อย
-
-| Argument | ค่าเริ่มต้น | ตัวเลือก |
-|---|---|---|
-| `follower` | `breadcrumb` | `breadcrumb` (P-control) · `lqr` · `mpc` · `direct` (วิ่งตรงเข้าหาผู้ใช้ ไว้เทียบ) |
-| `localization` | `wheel` | `wheel` (นับรอบล้อ) · `ekf` (wheel + IMU) |
-| `drive` | `gz` | `gz` (plugin DiffDrive) · `ros2_control` |
-| `sensor_layout` | `basket` | `basket` (LiDAR ในตะกร้า) · `bumper` (LiDAR ที่กันชน + ultrasonic หลัง) |
-| `gui` / `random_people` | `true` / `true` | `false` = headless / ไม่มีคนเดินสุ่ม |
-| `nlos` | `0.0` | ระยะ UWB ที่ยาวขึ้น (m) เมื่อชั้นวางบัง |
-| `person_filter` | `rw` | `rw` (random walk) · `cv` (constant velocity, ทดลอง) |
-| `cart_x/y/yaw`, `person_x/y/yaw` | `-8,0,0` / `-6,0,0` | ตำแหน่ง spawn ในพิกัด world |
-
-#### ปรับค่าจูน
-
-แก้ [`config/follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml) แล้วเปิดใหม่ หรือปรับตอนรัน เช่น `ros2 param set /follow_me_breadcrumb_node caution_speed 0.25`
+Launch argument หลัก: `follower:=breadcrumb|lqr|mpc|direct`, `localization:=wheel|ekf`, `drive:=gz|ros2_control`, `nlos:=<m>`, `gui:=false` ค่าที่จูนทั้งหมดอยู่ใน [`config/follower.yaml`](packages/smart_cart_behaviour/config/follower.yaml) ปรับตอนรันได้ด้วย `ros2 param set`
 
 ---
 
-## 19. โครงสร้าง repository
+## 18. โครงสร้าง repository
 
 ```
 packages/
@@ -1196,7 +1347,7 @@ docs/README_full.md         README ฉบับละเอียด (ผลท�
 
 ---
 
-## 20. ผู้จัดทำและที่มา
+## 19. ผู้จัดทำและที่มา
 
 | ชื่อ - นามสกุล | รหัสนักศึกษา |
 |---|---|
