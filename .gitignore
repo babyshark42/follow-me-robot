@@ -20,3 +20,7 @@ venv/
 
 # Graphify knowledge graph (rebuild with: graphify update .)
 graphify-out/
+
+# Local editor tooling
+.claude/
+CLAUDE.md
