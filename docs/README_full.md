@@ -1,6 +1,6 @@
 # Smart Cart Follow-Me Robot — ROS 2 Jazzy
 
-> **ฉบับละเอียด** — README หลักที่อ่านง่ายกว่าอยู่ที่ [../README.md](../README.md) ไฟล์นี้เก็บรายละเอียดทุกการทดลอง ตารางผลทุกรอบ ประวัติการแก้ และ FAQ
+> **ฉบับละเอียด** — README หลักอยู่ที่ [../README.md](../README.md) ไฟล์นี้เก็บรายละเอียดทุกการทดลอง ตารางผลทุกรอบ ประวัติการแก้ และ FAQ
 
 <p align="center">
   <img src="https://img.shields.io/badge/ROS_2-Jazzy-22314E?logo=ros&logoColor=white" alt="ROS 2 Jazzy">
